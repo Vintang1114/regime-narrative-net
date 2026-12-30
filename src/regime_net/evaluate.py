@@ -28,6 +28,11 @@ Protocol (the same for every model):
 
 Models:
 * ``vol_spike_20d``: trivial baseline, the causal robust z-score of 20-day realized volatility.
+* ``vol_spike_persist3``: variant of ``vol_spike_20d`` (holdout log idea ``vol_spike_persist3``). It
+  alerts on ``t`` only when the ``vol_spike_20d`` rule fired on each of the ``k = 3`` consecutive
+  trading days ``t-2 .. t``, all judged against the threshold ``vol_spike_20d`` learned for the fold
+  that holds ``t``. Its score is the minimum ``vol_spike_20d`` score over those days, so the alert is
+  exactly ``score > threshold``. ``k`` is fixed in advance and nothing else is fitted.
 * ``hankel_dmd_shift``: :func:`regime_net.dmd.shift_score`.
 * ``dmd_recon_error``: causal robust z-score of the Hankel-DMD one-step reconstruction error. High
   means the recent dynamics are fitted unusually badly. Defined before it was scored; nothing tuned.
@@ -54,6 +59,14 @@ from regime_net.holdout import DEFAULT_END, check_holdout
 log = logging.getLogger(__name__)
 
 MODELS: tuple[str, ...] = ("vol_spike_20d", "hankel_dmd_shift", "dmd_recon_error")
+
+# Variant built from vol_spike_20d's walk-forward fit (no threshold of its own).
+# Declared in docs/HOLDOUT_LOG.md (idea vol_spike_persist3) before it was run; k is never varied.
+PERSIST_K = 3
+PERSIST_BASE = "vol_spike_20d"
+PERSIST_MODEL = "vol_spike_persist3"
+# Every row run_evaluation reports, in order: the variant sits next to its base model.
+REPORTED: tuple[str, ...] = (PERSIST_BASE, PERSIST_MODEL, "hankel_dmd_shift", "dmd_recon_error")
 
 # Past stress episodes (first day, last day) for the alert table.
 # Fixed 2026-12-30, never moved after results are seen.
@@ -96,6 +109,30 @@ def vol_spike_score(
     """Trivial baseline: how unusual today's 20-day realized vol is compared with the past year."""
     rv = labels.realized_vol(ref_returns, window)
     return dmd.causal_robust_z(rv, lookback, min_periods).rename("vol_spike_20d")
+
+
+def persistence_score(score: pd.Series, k: int = PERSIST_K) -> pd.Series:
+    """Minimum of ``score`` over the ``k`` trading days ending at ``t`` (NaN until ``k`` days exist).
+
+    ``persistence_score > thr`` on ``t`` exactly when ``score > thr`` on each of those ``k`` days.
+    Uses only scores ``<= t``.
+    """
+    return score.rolling(k, min_periods=k).min().rename(PERSIST_MODEL)
+
+
+def persistence_predictions(
+    base_score: pd.Series, base_preds: pd.DataFrame, k: int = PERSIST_K
+) -> pd.DataFrame:
+    """Out-of-sample predictions for :data:`PERSIST_MODEL` from the base model's walk-forward.
+
+    ``base_score`` is the base score on every trading day (not only the aligned ones), so "consecutive"
+    means consecutive trading days. Each test day keeps the base model's fold threshold; the alert is
+    the base rule having fired on all of the last ``k`` days against that threshold.
+    """
+    s = persistence_score(base_score, k).reindex(base_preds.index)
+    if s.isna().any():
+        raise ValueError(f"persistence score missing on some test days (need {k} prior base scores)")
+    return base_preds.assign(score=s, alert=s > base_preds["threshold"])
 
 
 def dmd_shift_score(feats: pd.DataFrame, cfg: WalkForwardConfig) -> pd.Series:
@@ -544,12 +581,14 @@ def run_evaluation(
     run_ids: dict[str, str] = {}
     results: dict[str, dict[str, Any]] = {}
     try:
-        for name in MODELS:
+        for name in REPORTED:
             config = {
                 "model": name, "walk_forward": asdict(cfg), "label_spec": asdict(spec),
                 "label_fingerprint": spec.fingerprint(), "universe": list(returns.columns),
                 "aligned_scores": True, "end": end.isoformat(), "holdout_look": holdout_look,
             }
+            if name == PERSIST_MODEL:
+                config.update(base_model=PERSIST_BASE, persist_k=PERSIST_K)
             run_ids[name] = db.start_run(con, "walk_forward", config, test_start=cfg.test_start)
 
         scores = model_scores(returns, cfg, spec.reference_symbol)
@@ -561,6 +600,11 @@ def run_evaluation(
                 score, lab["target"], spec.horizon, cfg.min_train, cfg.step, cfg.test_start
             )
             scored[name] = score_predictions(preds[name], lab["onset"], spec.horizon)
+            if name == PERSIST_BASE:
+                raw = vol_spike_score(ref, cfg.vol_window, cfg.score_lookback, cfg.score_min_periods)
+                preds[PERSIST_MODEL] = persistence_predictions(raw, preds[name])
+                folds_by_model[PERSIST_MODEL] = folds_by_model[name]
+                scored[PERSIST_MODEL] = score_predictions(preds[PERSIST_MODEL], lab["onset"], spec.horizon)
         add_ranges(preds, scored)
         for name, metrics in scored.items():
             folds = folds_by_model[name]

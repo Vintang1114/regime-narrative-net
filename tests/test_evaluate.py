@@ -88,14 +88,14 @@ def test_run_evaluation_logs_runs(con, synthetic_returns):
     cfg = evaluate.WalkForwardConfig(min_train=300, step=60, dmd_window=40, dmd_delays=3,
                                      score_lookback=120, score_min_periods=40)
     results = evaluate.run_evaluation(con, rets, cfg)
-    assert set(results) == set(evaluate.MODELS)
+    assert tuple(results) == evaluate.REPORTED
 
     # All models are tested on identical days, even though their scores warm up at different speeds.
     spans = [[(f["test_start"], f["test_end"], f["n_train"]) for f in r["folds"]] for r in results.values()]
     assert all(s == spans[0] for s in spans)
 
     n_ok = db.fetch_one(con, "SELECT count(*) FROM runs WHERE kind = 'walk_forward' AND status = 'ok'")
-    assert n_ok == (len(evaluate.MODELS),)
+    assert n_ok == (len(evaluate.REPORTED),)
     row = db.fetch_one(con, "SELECT config_json, metrics_json, train_end, test_start FROM runs "
                             "WHERE json_extract_string(config_json, '$.model') = 'hankel_dmd_shift'")
     config, metrics = json.loads(row[0]), json.loads(row[1])

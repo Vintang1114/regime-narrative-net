@@ -529,5 +529,6 @@ def test_history_tables_ignore_days_after_cut(run_app, synthetic_returns, tmp_pa
     preds = {m: evaluate.walk_forward(s, lab["target"], 20, cfg.min_train, cfg.step)[0]
              for m, s in scores.items()}
     short = app.history_tables(cut, cfg, labels.FROZEN_SPEC, lab, preds)
-    pd.testing.assert_frame_equal(short["episodes"], evaluated["episodes"])
-    pd.testing.assert_frame_equal(short["regimes"], evaluated["regimes"])
+    # The dashboard shows the three scored models; evaluate also reports the vol_spike_persist3 variant.
+    pd.testing.assert_frame_equal(short["episodes"], evaluated["episodes"][short["episodes"].columns])
+    pd.testing.assert_frame_equal(short["regimes"], evaluated["regimes"][short["regimes"].columns])

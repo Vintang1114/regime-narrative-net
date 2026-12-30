@@ -34,7 +34,7 @@ def test_default_end_excludes_holdout_and_is_logged(con, synthetic_returns, monk
     last = pd.Timestamp(holdout.DEFAULT_END)
     assert all(f["test_end"] <= last for r in results.values() for f in r["folds"])
     configs = [json.loads(c) for (c,) in con.execute("SELECT config_json FROM runs").fetchall()]
-    assert len(configs) == len(evaluate.MODELS)
+    assert len(configs) == len(evaluate.REPORTED)
     assert all(c["end"] == "2025-12-31" and c["holdout_look"] is None for c in configs)
 
 
@@ -104,16 +104,19 @@ def test_episode_before_test_start_is_not_tested(con, synthetic_returns):
     results = evaluate.run_evaluation(con, rets, cfg)
     table = results["vol_spike_20d"]["episodes"]
     assert list(table.index) == [f"{a} to {b}" for a, b in evaluate.EPISODES]
-    assert list(table.loc["2018-02-01 to 2018-02-28"]) == ["not in test period"] + ["-"] * 6
+    blank = ["-"] * 2 * len(evaluate.REPORTED)
+    assert list(table.loc["2018-02-01 to 2018-02-28"]) == ["not in test period"] + blank
     assert table.loc["2020-02-15 to 2020-04-30", "onset"] != "not in test period"
     assert all(r["episodes"] is table for r in results.values())
 
 
-def test_holdout_log_is_public_and_starts_empty():
+def test_holdout_log_is_public_and_has_no_look_yet():
     assert holdout.HOLDOUT_START == date(2026, 1, 1)
     assert holdout.HOLDOUT_LOG.name == "HOLDOUT_LOG.md" and holdout.HOLDOUT_LOG.exists()
     assert "one look per id, written here before it runs" in holdout.HOLDOUT_LOG.read_text()
-    assert holdout.logged_idea_ids(holdout.HOLDOUT_LOG) == set()
+    ideas = holdout.logged_ideas(holdout.HOLDOUT_LOG)
+    assert set(ideas) == {"vol_spike_persist3"}
+    assert all(not row["holdout look date"] and not row["result"] for row in ideas.values())
 
 
 def test_check_holdout_accepts_logged_unused_id(tmp_path):
