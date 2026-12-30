@@ -52,8 +52,16 @@ Written 2026-12-30, before any holdout look. It applies to every id above and to
   No method is within 1 point of nominal at both levels, so the most conservative at the level that
   decides (K=6) is adopted: the studentized (bootstrap-t) 60-day block range, 1.9% against 0.83%.
   Even so it still misses about twice as often as nominal, and its 95% range about twice as often as
-  5%. **A 2026-only look can therefore be only weak evidence**: a success is a hint to be confirmed
-  on later data, never proof, and the method is not changed after any look.
+  5%.
+- **Amendment 2026-12-30 (before any look): the declared coverage action applies.** The coverage check
+  had declared in advance (`regime_net.coverage`, idea 42): "if one side exceeds 5% at n=250, a
+  2026-only range is read as inconclusive". It triggered (one side 12.6%). So a range from fewer than
+  500 scored holdout days is read as **inconclusive**, whatever it shows: no success and no wrong
+  direction (`evaluate.MIN_HOLDOUT_DAYS_FOR_RANGE`). The studentized range above is still computed and
+  reported with its method, for information only. Calling a 2026-only look "weak evidence" instead
+  would have swapped the declared consequence after the result was seen; that wording is withdrawn.
+  Any future change of method needs ONE method and its pass mark fixed before its coverage run,
+  tested on several synthetic persistence settings, and reported even if it fails.
 - **Multiple looks.** K is the number of non-exploratory ids in the Ideas table on the day of the
   first holdout look, frozen then. Every id's success needs its AUC-difference range at level
   1-0.05/K to be above 0; "the range" in the lines under "Per idea" means this corrected range. The

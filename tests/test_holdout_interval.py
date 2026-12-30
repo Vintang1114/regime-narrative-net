@@ -99,6 +99,8 @@ def test_reading_rule_records_the_choice_before_any_look():
 
     text = holdout.HOLDOUT_LOG.read_text()
     rule = text.split("## Reading rule", 1)[1].split("### Per idea", 1)[0]
-    assert "holdout_interval" in rule and "only weak evidence" in rule
+    assert "holdout_interval" in rule and "weak evidence" not in rule.split("withdrawn", 1)[1]
+    assert "Amendment 2026-12-30" in rule and "500" in rule and "inconclusive" in rule
+    assert "ONE method and its pass mark fixed before its coverage run" in rule
     assert "24.7%" in rule and "13.7%" in rule                    # the old method's numbers stay
     assert holdout.first_look_date() is None

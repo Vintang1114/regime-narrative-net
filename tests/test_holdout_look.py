@@ -49,8 +49,8 @@ def _returns(synthetic_returns):
     return rets
 
 
-def _preds():
-    idx = pd.bdate_range("2025-06-02", "2026-12-31")
+def _preds(end="2026-12-31"):
+    idx = pd.bdate_range("2025-06-02", end)
     rng = np.random.default_rng(3)
     y = (np.arange(len(idx)) // 25 % 3 == 0).astype(float)
 
@@ -107,6 +107,38 @@ def test_evaluate_look_computes_logs_and_passes_the_corrected_range(
     assert look["k"] == 6 and look["n_days"] > 0
     logged = [m for (m,) in con.execute("SELECT metrics_json FROM runs").fetchall() if '"look"' in m]
     assert len(logged) == 1
+
+
+def _fake_range(monkeypatch, ranged, corrected):
+    monkeypatch.setattr(uncertainty, "holdout_interval",
+                        lambda y, score, base, level=0.95, **kw: ranged if level == 0.95 else corrected)
+
+
+def test_short_holdout_look_is_inconclusive_even_when_its_range_excludes_zero(fake_log, monkeypatch):
+    """The coverage action declared in advance: under 500 holdout days a range claim is inconclusive."""
+    _fake_range(monkeypatch, (0.05, 0.2), (0.03, 0.22))           # would be a success on the range
+    look = evaluate.look_result(*_preds(), 20, LOOK_ID)
+    assert 240 <= look["n_days"] < evaluate.MIN_HOLDOUT_DAYS_FOR_RANGE == 500
+    assert look["verdict"] == "inconclusive"
+    assert (look["corrected_lo"], look["corrected_hi"]) == (0.03, 0.22)   # still reported
+    assert look["method"] == uncertainty.HOLDOUT_METHOD
+    text = evaluate.format_look(look)
+    assert "[0.030, 0.220]  (decides)" in text and uncertainty.HOLDOUT_METHOD in text
+    assert "inconclusive under 500 days" in text and "weak evidence" not in text
+    _fake_range(monkeypatch, (-0.2, -0.05), (-0.22, -0.03))       # nor a wrong direction
+    assert evaluate.look_result(*_preds(), 20, LOOK_ID)["verdict"] == "inconclusive"
+
+
+@pytest.mark.parametrize("ranged, corrected, want", [
+    ((0.05, 0.2), (0.03, 0.22), "success"),
+    ((-0.2, -0.05), (-0.22, -0.03), "wrong direction"),
+    ((0.01, 0.2), (-0.01, 0.22), "inconclusive"),
+])
+def test_long_holdout_look_follows_the_normal_rule(fake_log, monkeypatch, ranged, corrected, want):
+    _fake_range(monkeypatch, ranged, corrected)
+    look = evaluate.look_result(*_preds(end="2028-03-31"), 20, LOOK_ID)
+    assert look["n_days"] >= evaluate.MIN_HOLDOUT_DAYS_FOR_RANGE
+    assert look["range_claim"] == "scored" and look["verdict"] == want
 
 
 @pytest.fixture

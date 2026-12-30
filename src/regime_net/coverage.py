@@ -24,6 +24,9 @@ compared on the same simulation (:func:`run_candidates`, ``--candidates``): shor
 stationary bootstrap, studentized (bootstrap-t) blocks, and a circular-shift test of the difference
 against 0 (a p-value, no range). A miss is a range that excludes the true value 0 (or a shift test that
 rejects it). The adopted one, :func:`uncertainty.holdout_interval`, is run through that very function.
+The declared action still applies (amendment 2026-12-30): a holdout range claim from fewer than
+:data:`evaluate.MIN_HOLDOUT_DAYS_FOR_RANGE` (500) holdout days is inconclusive; the adopted range is
+reported for information only.
 """
 
 from __future__ import annotations

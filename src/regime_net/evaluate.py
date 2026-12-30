@@ -73,6 +73,11 @@ REPORTED: tuple[str, ...] = (PERSIST_BASE, PERSIST_MODEL, "hankel_dmd_shift", "d
 # Holdout ids whose declared metric (auc_gain vs vol_spike_20d) this run computes, and the model
 # that carries it. Every other id is refused: its one look would be read without its corrected range.
 LOOK_MODELS: dict[str, str] = {"vol_spike_persist3": PERSIST_MODEL}
+# Range claims of a holdout look need at least this many scored holdout days. The coverage action
+# declared in advance (regime_net.coverage, idea 42: "if one side exceeds 5% at n=250, a 2026-only range
+# is read as inconclusive") triggered at 12.6%, so a look on fewer days is "inconclusive" whatever its
+# range shows (docs/HOLDOUT_LOG.md, amendment 2026-12-30). The range is still reported.
+MIN_HOLDOUT_DAYS_FOR_RANGE = 500
 
 # Past stress episodes (first day, last day) for the alert table.
 # Fixed 2026-12-30, never moved after results are seen.
@@ -578,7 +583,10 @@ def look_result(
 
     The 95% range and the range at :func:`holdout.corrected_level` both come from
     :func:`uncertainty.holdout_interval` (studentized paired 60-day blocks, the same resamples); the
-    corrected one decides the verdict. Development-period ranges (:func:`add_ranges`) are unchanged.
+    corrected one decides the verdict. With fewer than :data:`MIN_HOLDOUT_DAYS_FOR_RANGE` scored holdout
+    days the verdict is "inconclusive" whatever the range shows (the coverage action declared in
+    advance); both ranges and the method are still reported. Development-period ranges
+    (:func:`add_ranges`) are unchanged.
     """
     log_path = holdout.HOLDOUT_LOG
     start = pd.Timestamp(holdout.HOLDOUT_START)
@@ -606,13 +614,20 @@ def look_result(
     events = score_predictions(p, onsets, horizon)
     n = events["n_events"]
     caught = round(events["event_recall"] * n) if n else 0
+    n_days = int(known.sum())
+    short = n_days < MIN_HOLDOUT_DAYS_FOR_RANGE
+    verdict = holdout.verdict(*ranged, corrected=corrected, descriptive=descriptive)
+    if short and verdict != "descriptive":
+        verdict = "inconclusive"
     return {
-        "idea": idea_id, "n_days": int(known.sum()), "n_onsets": n, "auc_gain": value,
+        "idea": idea_id, "n_days": n_days, "n_onsets": n, "auc_gain": value,
         "auc_gain_lo": ranged[0], "auc_gain_hi": ranged[1], "k": k, "level": level,
         "corrected_lo": corrected[0], "corrected_hi": corrected[1], "method": uncertainty.HOLDOUT_METHOD,
         "event_recall": events["event_recall"], "event_recall_range": uncertainty.wilson(caught, n),
         "event_claims": "inconclusive" if n < holdout.MIN_ONSETS else "scored",
-        "verdict": holdout.verdict(*ranged, corrected=corrected, descriptive=descriptive),
+        "range_claim": (f"inconclusive (<{MIN_HOLDOUT_DAYS_FOR_RANGE} holdout days)" if short
+                        else "scored"),
+        "verdict": verdict,
     }
 
 
@@ -624,7 +639,8 @@ def format_look(look: dict[str, Any]) -> str:
             f"  95% range [{look['auc_gain_lo']:.3f}, {look['auc_gain_hi']:.3f}]\n"
             f"  corrected range at level {look['level']:.4f} (K={look['k']}) "
             f"[{look['corrected_lo']:.3f}, {look['corrected_hi']:.3f}]  (decides)\n"
-            f"  ranges: {look.get('method', uncertainty.HOLDOUT_METHOD)}; weak evidence at about 250 days\n"
+            f"  ranges: {look.get('method', uncertainty.HOLDOUT_METHOD)}; range claim "
+            f"{look.get('range_claim', 'scored')} (inconclusive under {MIN_HOLDOUT_DAYS_FOR_RANGE} days)\n"
             f"event recall {look['event_recall']:.3f} [{lo:.3f}, {hi:.3f}], event claims "
             f"{look['event_claims']}\n"
             f"Verdict: {look['verdict']}")
