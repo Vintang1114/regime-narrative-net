@@ -15,7 +15,9 @@ Protocol (the same for every model):
   LLM's training cutoff so the math and narrative models are compared on the same period.
 * **Holdout.** Only days up to ``--end`` (default 2025-12-31) are used; returns after it are dropped
   before labels and scores are built. Reaching the locked holdout needs ``--holdout-look IDEA_ID``
-  (see :mod:`regime_net.holdout` and ``docs/HOLDOUT_LOG.md``).
+  (see :mod:`regime_net.holdout` and ``docs/HOLDOUT_LOG.md``). A look is read on the holdout days
+  only, with the range at level ``1 - 0.05 / K`` deciding (:func:`look_result`). Only ids in
+  :data:`LOOK_MODELS`, whose declared metric this run computes, can be looked at.
 * **Episodes.** After the metrics, :func:`episode_table` shows, for each fixed past stress episode in
   :data:`EPISODES`, the labelled onset and whether each model's out-of-sample alerts warned of it.
 * **Vol regimes (exploratory).** :func:`regime_breakdown` splits the out-of-sample days into terciles
@@ -67,6 +69,10 @@ PERSIST_BASE = "vol_spike_20d"
 PERSIST_MODEL = "vol_spike_persist3"
 # Every row run_evaluation reports, in order: the variant sits next to its base model.
 REPORTED: tuple[str, ...] = (PERSIST_BASE, PERSIST_MODEL, "hankel_dmd_shift", "dmd_recon_error")
+
+# Holdout ids whose declared metric (auc_gain vs vol_spike_20d) this run computes, and the model
+# that carries it. Every other id is refused: its one look would be read without its corrected range.
+LOOK_MODELS: dict[str, str] = {"vol_spike_persist3": PERSIST_MODEL}
 
 # Past stress episodes (first day, last day) for the alert table.
 # Fixed 2026-12-30, never moved after results are seen.
@@ -553,6 +559,75 @@ def chance_recall(
     return out
 
 
+# --------------------------------------------------------------------------- holdout look
+
+
+def check_look(end: date, holdout_look: str | None) -> str | None:
+    """:func:`holdout.check_holdout`, then refuse an id this run cannot read (see :data:`LOOK_MODELS`)."""
+    notice = check_holdout(end, holdout_look, holdout.HOLDOUT_LOG)
+    if holdout_look and holdout_look not in LOOK_MODELS:
+        raise ValueError(f"regime-evaluate does not compute the metric of holdout idea {holdout_look!r}, so "
+                         "it cannot give its corrected range; the look is refused and stays unused.")
+    return notice
+
+
+def look_result(
+    preds: pd.DataFrame, base: pd.DataFrame, onsets: pd.Series, horizon: int, idea_id: str
+) -> dict[str, Any]:
+    """The one holdout look: ``auc_gain`` of ``preds`` over ``base`` on the holdout days only.
+
+    The 95% range and the range at :func:`holdout.corrected_level` come from the same paired block
+    resamples; the corrected one decides the verdict.
+    """
+    log_path = holdout.HOLDOUT_LOG
+    start = pd.Timestamp(holdout.HOLDOUT_START)
+    p, b = preds.loc[preds.index >= start], base.loc[base.index >= start]
+    if not p.index.equals(b.index):
+        raise ValueError("models must be scored on identical days")
+    known = p["y"].notna().to_numpy()
+    y = p["y"].to_numpy(dtype=float) > 0.5
+    s, s0 = p["score"].to_numpy(dtype=float), b["score"].to_numpy(dtype=float)
+
+    def gain(rows):
+        rows = rows[known[rows]]
+        return _auc(y[rows], s[rows]) - _auc(y[rows], s0[rows])
+
+    k = holdout.family_size(log_path)
+    level = holdout.corrected_level(max(k, 1))
+    nan = float("nan")
+    value, ranged, corrected = nan, (nan, nan), (nan, nan)
+    if len(p):
+        idx = uncertainty.block_indices(len(p))
+        value = gain(np.arange(len(p)))
+        ranged, corrected = uncertainty.interval(gain, idx), uncertainty.interval(gain, idx, level)
+    descriptive = (holdout.added_after_first_look(idea_id, log_path)
+                   or holdout.logged_ideas(log_path)[idea_id]["rules"].upper().startswith("EXPLORATORY"))
+    events = score_predictions(p, onsets, horizon)
+    n = events["n_events"]
+    caught = round(events["event_recall"] * n) if n else 0
+    return {
+        "idea": idea_id, "n_days": int(known.sum()), "n_onsets": n, "auc_gain": value,
+        "auc_gain_lo": ranged[0], "auc_gain_hi": ranged[1], "k": k, "level": level,
+        "corrected_lo": corrected[0], "corrected_hi": corrected[1],
+        "event_recall": events["event_recall"], "event_recall_range": uncertainty.wilson(caught, n),
+        "event_claims": "inconclusive" if n < holdout.MIN_ONSETS else "scored",
+        "verdict": holdout.verdict(*ranged, corrected=corrected, descriptive=descriptive),
+    }
+
+
+def format_look(look: dict[str, Any]) -> str:
+    lo, hi = look["event_recall_range"]
+    return (f"Holdout look {look['idea']!r}, holdout days only: {look['n_days']} scored days, "
+            f"{look['n_onsets']} scored onsets\n"
+            f"auc_gain {look['auc_gain']:.3f}\n"
+            f"  95% range [{look['auc_gain_lo']:.3f}, {look['auc_gain_hi']:.3f}]\n"
+            f"  corrected range at level {look['level']:.4f} (K={look['k']}) "
+            f"[{look['corrected_lo']:.3f}, {look['corrected_hi']:.3f}]  (decides)\n"
+            f"event recall {look['event_recall']:.3f} [{lo:.3f}, {hi:.3f}], event claims "
+            f"{look['event_claims']}\n"
+            f"Verdict: {look['verdict']}")
+
+
 # --------------------------------------------------------------------------- orchestration
 
 
@@ -569,9 +644,10 @@ def run_evaluation(
     Only returns up to ``end`` are used; an ``end`` in the locked holdout needs ``holdout_look``.
     Each model's metrics also carry the shared :func:`episode_table` under ``"episodes"`` and the
     exploratory :func:`regime_breakdown` under ``"regimes"`` and :func:`chance_recall` under
-    ``"chance"`` (none of them is logged).
+    ``"chance"`` (none of them is logged). With ``holdout_look``, the looked-at model's metrics also
+    carry (and log) :func:`look_result` under ``"look"``.
     """
-    check_holdout(end, holdout_look)
+    check_look(end, holdout_look)
     returns = returns.loc[returns.index <= pd.Timestamp(end)]
     if spec.reference_symbol not in returns:
         raise ValueError(f"reference symbol {spec.reference_symbol} not in returns")
@@ -607,6 +683,10 @@ def run_evaluation(
                 folds_by_model[PERSIST_MODEL] = folds_by_model[name]
                 scored[PERSIST_MODEL] = score_predictions(preds[PERSIST_MODEL], lab["onset"], spec.horizon)
         add_ranges(preds, scored)
+        if holdout_look:
+            model = LOOK_MODELS[holdout_look]
+            scored[model]["look"] = look_result(
+                preds[model], preds[PERSIST_BASE], lab["onset"], spec.horizon, holdout_look)
         for name, metrics in scored.items():
             folds = folds_by_model[name]
             metrics.update(model=name, run_id=run_ids[name], n_folds=len(folds), folds=folds)
@@ -648,7 +728,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                         help="the one recorded holdout look for an idea listed in docs/HOLDOUT_LOG.md")
     args = parser.parse_args(argv)
     try:
-        notice = check_holdout(args.end, args.holdout_look)
+        notice = check_look(args.end, args.holdout_look)
     except ValueError as e:
         parser.error(str(e))
     if notice:
@@ -672,6 +752,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         vol = volatility.run_evaluation(con, returns, cfg)
     finally:
         con.close()
+
+    if args.holdout_look:
+        print(format_look(results[LOOK_MODELS[args.holdout_look]]["look"]) + "\n")
 
     print("Target 1: does a regime shift start within 20 trading days?")
     keys = ["auc", "precision", "recall", "f1", "alert_rate", "n_events", "event_recall",

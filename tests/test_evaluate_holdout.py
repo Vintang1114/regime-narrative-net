@@ -178,8 +178,8 @@ def test_verdict_follows_reading_rule(lo, hi, n, want):
 def test_cli_prints_reading_rule_before_look(no_db, capsys, monkeypatch, tmp_path):
     log = tmp_path / "HOLDOUT_LOG.md"
     log.write_text(IDEAS + RULES)
-    real = holdout.check_holdout
-    monkeypatch.setattr(evaluate, "check_holdout", lambda end, look: real(end, look, log))
+    monkeypatch.setattr(holdout, "HOLDOUT_LOG", log)
+    monkeypatch.setitem(evaluate.LOOK_MODELS, "a", evaluate.PERSIST_MODEL)
     with pytest.raises(AssertionError, match="opened a database"):
         evaluate.main(["--db", str(no_db / "never.duckdb"), "--end", "2026-03-01", "--holdout-look", "a"])
     assert "success if the range is above 0." in capsys.readouterr().out
