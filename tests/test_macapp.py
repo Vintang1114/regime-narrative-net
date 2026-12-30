@@ -5,9 +5,11 @@ import importlib
 import os
 import plistlib
 import re
+import signal
 import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -57,6 +59,7 @@ def test_streamlit_cmd_is_local_and_headless():
 def test_stop_streamlit_terminates_child(monkeypatch):
     from regime_net import macapp
 
+    monkeypatch.setattr(macapp, "_stopping", threading.Event())
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     monkeypatch.setattr(macapp, "_proc", proc)
     macapp.stop_streamlit(timeout=5)
@@ -115,11 +118,17 @@ class _FakeWindow:
     def load_url(self, url):
         self.calls.append(("load", url))
 
+    def load_html(self, html):
+        self.calls.append(("html", html))
 
-def _fake_run(code, calls):
-    def run(cmd, check=False):
+    def create_confirmation_dialog(self, title, message):
+        self.calls.append(("alert", message))
+
+
+def _fake_run(code, calls, stderr=""):
+    def run(cmd, check=False, **kwargs):
         calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, code)
+        return subprocess.CompletedProcess(cmd, code, stderr=stderr)
     return run
 
 
@@ -133,9 +142,10 @@ def test_refresh_data_runs_ingest_then_reloads(code):
     assert cmds == [macapp.ingest_cmd()]
     assert cmds[0][1:] == ["-m", "regime_net.ingest", "prices", "--yfinance"]
     assert window.calls[0] == ("title", "Regime Dashboard — refreshing data…")
-    assert window.calls[-1] == ("load", "http://127.0.0.1:9999")
-    final = window.calls[-2][1]
+    assert ("load", "http://127.0.0.1:9999") in window.calls
+    final = [v for k, v in window.calls if k == "title"][-1]
     assert (final == "Regime Dashboard") == (code == 0) and (code == 0 or "failed" in final)
+    assert [k for k, _ in window.calls].count("alert") == (code != 0)
 
 
 def test_refresh_is_ignored_while_one_runs():
@@ -176,3 +186,156 @@ def test_menu_has_the_three_items():
     assert items == ["Refresh data", "Reload", "Open data folder"]
     assert any(isinstance(i, MenuSeparator) for i in menu.items)
     assert set(macapp.SHORTCUTS) <= set(items) and macapp.SHORTCUTS["Reload"] == "r"
+
+
+def test_failed_refresh_shows_code_reason_and_redacted_tail(monkeypatch, capsys):
+    from regime_net import macapp
+
+    monkeypatch.setenv("SOME_SETTING", "env-value-123")
+    err = "".join(f"line {i}\n" for i in range(20)) + (
+        "using env-value-123\napi_key=abc123 https://bob:pw@host/x\n"
+        "IO Error: Could not set lock on file\n")
+    window = _FakeWindow()
+    macapp.MenuActions(window, "http://x", run=_fake_run(3, [], err)).refresh_data()
+    message = window.calls[-1][1]
+    assert "exit code 3" in message and "the database is busy" in message
+    assert "line 19" in message and "line 2\n" not in message
+    for secret in ("env-value-123", "abc123", "bob:pw"):
+        assert secret not in message
+    assert ("title", "Regime Dashboard — refresh failed: the database is busy") in window.calls
+    assert "line 0" in capsys.readouterr().err   # full stderr still reaches the log
+
+
+def test_refresh_that_cannot_start_is_reported():
+    from regime_net import macapp
+
+    def run(cmd, **kwargs):
+        raise FileNotFoundError(2, "No such file")
+
+    window = _FakeWindow()
+    macapp.MenuActions(window, "http://x", run=run).refresh_data()
+    assert "could not start" in window.calls[-1][1]
+
+
+class _FakeProc:
+    def __init__(self, code=None):
+        self.code = code
+
+    def poll(self):
+        return self.code
+
+    def kill(self):
+        self.code = -9
+
+    def wait(self):
+        return self.code
+
+
+class _FakeStop:
+    """An Event whose waits return at once and are recorded."""
+
+    def __init__(self):
+        self.waits, self.stopped = [], False
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+        return self.stopped
+
+    def is_set(self):
+        return self.stopped
+
+
+def _watchdog(procs, healthy, now=lambda: 0.0):
+    from regime_net import macapp
+
+    window, stop, ports, queue = _FakeWindow(), _FakeStop(), [], list(procs)
+
+    def start(port):
+        ports.append(port)
+        return queue.pop(0)
+
+    dog = macapp.Watchdog(window, "http://x", 8765, _FakeProc(1), start=start,
+                          healthy=lambda url, proc: healthy(proc), stopping=stop, clock=now)
+    return dog, window, stop, ports
+
+
+def test_watchdog_leaves_a_live_process_alone():
+    dog, window, _, ports = _watchdog([], lambda p: True)
+    dog.proc = _FakeProc()
+    dog.check()
+    assert ports == [] and window.calls == []
+
+
+def test_watchdog_restarts_on_same_port_and_reloads():
+    dog, window, stop, ports = _watchdog([_FakeProc()], lambda p: True)
+    dog.check()
+    assert ports == [8765] and stop.waits == [1.0]
+    assert window.calls == [("load", "http://x")]
+
+
+def test_watchdog_gives_up_after_three_then_reload_revives():
+    from regime_net import macapp
+
+    bad = [_FakeProc() for _ in range(3)]
+    good = _FakeProc()
+    dog, window, stop, ports = _watchdog([*bad, good], lambda p: p is good)
+    dog.check()
+    dog.check()   # no further attempts, page loaded once
+    assert ports == [8765] * 3 and stop.waits == [1.0, 2.0, 4.0]
+    assert all(p.code == -9 for p in bad)   # hung children are killed
+    assert window.calls == [("html", macapp.STOPPED_HTML)]
+    assert "RegimeDashboard.log" in macapp.STOPPED_HTML
+    actions = macapp.MenuActions(window, "http://x")
+    actions.watchdog = dog
+    actions.reload()
+    dog.check()
+    assert len(ports) == 4 and window.calls[-1] == ("load", "http://x")
+
+
+@pytest.mark.parametrize("uptime,attempts", [(1.0, 2), (120.0, 1)])
+def test_watchdog_attempts_reset_only_after_stable_run(uptime, attempts):
+    now = [0.0]
+    first = _FakeProc()
+    dog, _, _, _ = _watchdog([first, _FakeProc()], lambda p: True, now=lambda: now[0])
+    dog.check()
+    now[0] += uptime
+    first.code = 1
+    dog.check()
+    assert dog.attempts == attempts
+
+
+def test_watchdog_does_nothing_once_closing(monkeypatch):
+    from regime_net import macapp
+
+    dog, window, stop, ports = _watchdog([], lambda p: True)
+    stop.stopped = True
+    dog.check()
+    dog.run()
+    assert ports == [] and window.calls == []
+    stopping = threading.Event()
+    stopping.set()
+    monkeypatch.setattr(macapp, "_stopping", stopping)
+    assert macapp.restart_streamlit(1) is None
+
+
+def test_child_started_with_signals_blocked_still_terminates(monkeypatch):
+    from regime_net import macapp
+
+    monkeypatch.setattr(macapp, "_proc", None)
+    monkeypatch.setattr(macapp, "streamlit_cmd", lambda port: [
+        sys.executable, "-c", "import time; print('up', flush=True); time.sleep(60)"])
+    real_popen = subprocess.Popen
+    monkeypatch.setattr(macapp.subprocess, "Popen",
+                        lambda cmd, **kw: real_popen(cmd, stdout=subprocess.PIPE, **kw))
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, macapp.STOP_SIGNALS)
+    try:
+        proc = macapp.start_streamlit(1)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+    try:
+        assert proc.stdout.readline().strip() == b"up"
+        proc.terminate()
+        assert proc.wait(timeout=10) == -signal.SIGTERM
+    finally:
+        proc.kill()
+        proc.stdout.close()
