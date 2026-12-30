@@ -82,7 +82,8 @@ def test_pooled_verdict_keys_are_unchanged(synthetic_returns):
     for k, v in pooled.items():
         assert res[k] == v or (np.isnan(res[k]) and np.isnan(v))
     assert res["within_fold"]["label"] == "post-hoc diagnostic"
-    assert set(res) - set(pooled) == {"idea", "end", "n_folds", "within_fold", "folds", "preds"}
+    assert set(res) - set(pooled) == {"idea", "end", "n_folds", "within_fold", "same_rows",
+                                     "folds", "preds"}
 
 
 def test_crossasset_reports_within_fold():

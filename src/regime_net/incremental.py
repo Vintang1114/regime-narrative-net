@@ -34,7 +34,7 @@ import pandas as pd
 
 from regime_net import db, foldauc, labels, uncertainty
 from regime_net.config import Settings
-from regime_net.evaluate import WalkForwardConfig, _auc, model_scores
+from regime_net.evaluate import WalkForwardConfig, _auc, model_scores, walk_forward
 from regime_net.holdout import DEFAULT_END, data_start_for
 
 log = logging.getLogger(__name__)
@@ -186,6 +186,75 @@ def compare(preds: pd.DataFrame, base: str = "A", other: str = "B") -> dict[str,
     return res
 
 
+# --------------------------------------------------------------------------- same-row check
+
+SAME_ROWS_LABEL = "post-hoc diagnostic, no verdict"
+RAW = "vol_spike_20d"
+
+
+def main_eval_rows(
+    score: pd.Series, target: pd.Series, horizon: int, min_train: int = 504, step: int = 63,
+    test_start: date | None = None,
+) -> pd.DataFrame:
+    """Rows and raw scores behind the main evaluation's AUC for ``score`` (columns ``score, y``).
+
+    The same call as :func:`evaluate.run_evaluation`: :func:`evaluate.walk_forward` on the aligned
+    score, then the filter of :func:`evaluate.score_predictions` (days with a known target, which drops
+    stress days, warm-up and the last ``horizon`` rows).
+    """
+    preds, _ = walk_forward(score, target, horizon, min_train, step, test_start)
+    return preds.loc[preds["y"].notna(), ["score", "y"]]
+
+
+def same_rows(preds: pd.DataFrame, raw: pd.Series, main_rows: pd.DataFrame | None = None,
+              base: str = "A", other: str = "B") -> dict[str, Any]:
+    """AUC of the raw score and of model ``base`` on the same rows; no range and no verdict.
+
+    * ``auc_raw_incremental_rows``: the raw score on exactly the rows :func:`compare` scores.
+    * ``auc_A_incremental_rows``: model ``base``'s pooled probability on those rows (equals
+      ``compare(preds)["auc_A"]``).
+    * ``auc_raw_main_rows``: the raw score on ``main_rows`` (from :func:`main_eval_rows`), if given.
+
+    The first two differ only in the scoring; the first and third only in the rows.
+    """
+    m = preds["y"].notna().to_numpy() & preds[f"p_{base}"].notna().to_numpy() \
+        & preds[f"p_{other}"].notna().to_numpy()
+    rows = preds.index[m]
+    y = preds["y"].to_numpy(dtype=float)[m] > 0.5
+    s = raw.reindex(rows).to_numpy(dtype=float)
+    ok = ~np.isnan(s)
+    res: dict[str, Any] = {
+        "label": SAME_ROWS_LABEL,
+        "auc_raw_incremental_rows": _auc(y[ok], s[ok]),
+        f"auc_{base}_incremental_rows": _auc(y, preds[f"p_{base}"].to_numpy(dtype=float)[m]),
+        "n_incremental_rows": int(m.sum()), "n_incremental_pos": int(y.sum()),
+        "n_raw_missing": int((~ok).sum()),
+    }
+    if main_rows is None:
+        return res | {"auc_raw_main_rows": float("nan"), "n_main_rows": 0, "n_main_pos": 0,
+                      "n_shared_rows": 0}
+    ym = main_rows["y"].to_numpy(dtype=float) > 0.5
+    return res | {
+        "auc_raw_main_rows": _auc(ym, main_rows["score"].to_numpy(dtype=float)),
+        "n_main_rows": len(main_rows), "n_main_pos": int(ym.sum()),
+        "n_shared_rows": int(rows.isin(main_rows.index).sum()),
+    }
+
+
+def describe_same_rows(res: dict[str, Any], base: str = "A") -> list[str]:
+    """Printable lines for :func:`same_rows`."""
+    return [
+        f"Same-row check ({SAME_ROWS_LABEL}):",
+        f"  (a) raw {RAW} on the incremental rows   AUC {res['auc_raw_incremental_rows']:.3f}"
+        f"   ({res['n_incremental_rows']} days, {res['n_incremental_pos']} positive)",
+        f"  (b) logistic {base} on the same rows       AUC {res[f'auc_{base}_incremental_rows']:.3f}",
+        f"  (c) raw {RAW} on the main-evaluation rows AUC {res['auc_raw_main_rows']:.3f}"
+        f"   ({res['n_main_rows']} days, {res['n_main_pos']} positive, "
+        f"{res['n_shared_rows']} shared with (a))",
+        "  (a) vs (b): scoring only (same rows).  (a) vs (c): rows only (same raw score).",
+    ]
+
+
 # --------------------------------------------------------------------------- orchestration
 
 
@@ -206,8 +275,11 @@ def run_incremental(
     features = pd.DataFrame({k: scores[k] for k in FEATURE_SETS["B"]})
     preds, folds = incremental_walk_forward(
         features, lab["target"], spec.horizon, cfg.min_train, cfg.step, cfg.test_start)
+    main_rows = main_eval_rows(scores[RAW], lab["target"], spec.horizon, cfg.min_train, cfg.step,
+                               cfg.test_start)
     return {"idea": IDEA_ID, "end": end.isoformat(), "n_folds": len(folds),
             **compare(preds), "within_fold": foldauc.within_fold_compare(preds),
+            "same_rows": same_rows(preds, scores[RAW], main_rows),
             "folds": folds, "preds": preds}
 
 
@@ -263,6 +335,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     print("Verdict:", "DMD adds AUC (range above 0)" if np.isfinite(lo) and lo > 0
           else "no evidence DMD adds AUC (range not above 0)")
     print("\n".join(foldauc.describe(res["within_fold"])))
+    print("\n".join(describe_same_rows(res["same_rows"])))
 
 
 if __name__ == "__main__":
