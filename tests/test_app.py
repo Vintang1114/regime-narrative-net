@@ -618,7 +618,9 @@ def test_findings_tab_matches_incremental_and_ignores_holdout(run_app, synthetic
     assert app.persistence_finding(persist) in texts
     table = tab.dataframe[0].value
     assert list(table.index) == ["Volatility spike", app.PERSIST_NAME]
-    pd.testing.assert_frame_equal(table, app.persistence_table(persist))
+    chance = evaluated["vol_spike_20d"]["chance"]
+    pd.testing.assert_frame_equal(table, app.persistence_table(persist, chance))
+    assert app.CHANCE_CAPTION in [c.value for c in tab.caption]
 
 
 def test_findings_empty_state():
@@ -647,6 +649,17 @@ def _expected_performance(rets):
     return metrics, vol
 
 
+def _expected_chance(rets):
+    """evaluate.chance_recall computed independently on returns cut at DEFAULT_END."""
+    cut = rets.loc[: pd.Timestamp(DEFAULT_END)]
+    cfg = evaluate.WalkForwardConfig()
+    lab = labels.build_labels(cut["SPY"])
+    preds = {m: evaluate.walk_forward(s, lab["target"], 20, cfg.min_train, cfg.step)[0]
+             for m, s in evaluate.model_scores(cut, cfg, "SPY").items()}
+    return evaluate.chance_recall(preds, lab["target"], lab["onset"], n_shifts=2000, seed=0, horizon=20,
+                                  end=DEFAULT_END)
+
+
 def test_performance_numbers_ignore_holdout_days_but_today_shows_latest(run_app, synthetic_returns,
                                                                          tmp_path):
     rets = synthetic_returns(n=1900, crash_at=800)
@@ -663,11 +676,11 @@ def test_performance_numbers_ignore_holdout_days_but_today_shows_latest(run_app,
 
     warn = at.tabs[app.TABS.index("Warning models")]
     assert [m.value for m in warn.metric] == [f"AUC {metrics[n]['auc']:.2f}" for n in app.MODEL_NAMES]
-    def table(m):
+    def table(m, chance):
         from regime_net import app
-        app.show_metrics(m)
+        app.show_metrics(m, chance)
 
-    shown = AppTest.from_function(table, args=(metrics,)).run().dataframe[0].value
+    shown = AppTest.from_function(table, args=(metrics, _expected_chance(rets))).run().dataframe[0].value
     pd.testing.assert_frame_equal(warn.dataframe[0].value, shown)
     vol_tab = at.tabs[app.TABS.index("Volatility")]
     pd.testing.assert_frame_equal(vol_tab.dataframe[0].value, app.volatility_table(vol))
@@ -782,3 +795,53 @@ def test_today_box_has_spy_chart_and_theme_toggle(run_app, synthetic_returns, tm
     assert not at.exception
     spec = json.loads(_today_box_charts(at)[0].proto.spec)
     assert spec["config"]["background"] == app.CHART_THEMES["Dark"]["background"]
+
+
+# --------------------------------------------------------------------------- chance level next to recall
+
+
+def test_shifts_caught_shows_chance_level_from_chance_recall(run_app, synthetic_returns, tmp_path):
+    rets = synthetic_returns(n=1900, crash_at=800)
+    rets.index = pd.bdate_range("2019-01-01", periods=len(rets), name="ts")
+    _write_prices(tmp_path / "test.duckdb", rets)
+    at = run_app()
+    assert not at.exception
+    con = db.connect(tmp_path / "test.duckdb", read_only=True)
+    rets = db.load_log_returns(con)
+    con.close()
+    chance = _expected_chance(rets)
+    assert chance.attrs["n_shifts"] == 2000 and chance.attrs["seed"] == app.uncertainty.SEED
+    warn = at.tabs[app.TABS.index("Warning models")]
+    shown = warn.dataframe[0].value["Shifts caught"]
+    for name, label in app.MODEL_NAMES.items():
+        r = chance.loc[name]
+        if not r["n_events"]:
+            assert shown[label] == "none in period"
+            continue
+        n = int(r['n_events'])
+        expected = (f"{round(r['event_recall'] * n)} of {n} caught; a random "
+                    f"alert pattern with the same alert rate catches about {r['event_recall_placebo']:.0%} "
+                    f"({app.p_text(r['event_recall_p'])})")
+        assert shown[label] == expected
+    assert any(chance.loc[n, "n_events"] for n in app.MODEL_NAMES)
+    assert app.CHANCE_CAPTION in [c.value for c in warn.caption]
+
+
+def test_chance_text_format_and_p_floor():
+    row = {"n_events": 6, "event_recall": 1.0, "event_recall_placebo": 0.52, "event_recall_p": 1 / 2001}
+    assert app.chance_text(row) == ("6 of 6 caught; a random alert pattern with the same alert rate "
+                                    "catches about 52% (p=0.0005)")
+    assert app.p_text(0.0) == "p<0.0005" and "0.000)" not in app.chance_text({**row, "event_recall_p": 0.0})
+    assert app.p_text(0.25) == "p=0.250"
+    assert app.chance_text({**row, "n_events": 0}) == "none in period"
+
+
+def test_all_alert_model_has_chance_p_of_one():
+    idx = pd.bdate_range("2020-01-01", periods=400)
+    onsets = pd.Series(False, index=idx)
+    onsets.iloc[[150, 300]] = True
+    target = pd.Series(0.0, index=idx)
+    preds = {"vol_spike_20d": pd.DataFrame({"score": 1.0, "threshold": 0.0, "alert": True}, index=idx)}
+    chance = app.chance_table(preds, pd.DataFrame({"target": target, "onset": onsets}))
+    assert chance.loc["vol_spike_20d", "event_recall_p"] == 1.0
+    assert app.chance_text(chance.loc["vol_spike_20d"]).endswith("catches about 100% (p=1.000)")

@@ -18,7 +18,7 @@ import duckdb
 import pandas as pd
 import streamlit as st
 
-from regime_net import db, evaluate, gdelt, incremental, labels, narrative, volatility
+from regime_net import db, evaluate, gdelt, incremental, labels, narrative, uncertainty, volatility
 from regime_net.config import Settings
 from regime_net.holdout import DEFAULT_END
 from regime_net.test_plan import PLAN, TestPlan
@@ -113,13 +113,57 @@ def load_analysis(
             metrics[name] = evaluate.score_predictions(p, perf["labels"]["onset"], spec.horizon)
     if metrics and len(metrics) == len(perf["preds"]):
         evaluate.add_ranges(perf["preds"], metrics)
+    chance = chance_table(perf["preds"], perf["labels"], spec) if metrics else None
     vol = volatility.evaluate_signals(
         perf["returns"], volatility.dmd_signals(perf["scores"]), volatility.vol_config(cfg),
         spec.reference_symbol,
     ) if perf["scores"] else {}
     return {"labels": lab, "preds": preds, "metrics": metrics, "runs": runs, "vol": vol,
-            "fresh": fresh, "extra_preds": extra, "perf_end": DEFAULT_END, "close": close,
+            "chance": chance, "fresh": fresh, "extra_preds": extra, "perf_end": DEFAULT_END, "close": close,
             **history_tables(perf["returns"], cfg, spec, perf["labels"], perf["preds"])}
+
+
+CHANCE_SHIFTS = 2000
+CHANCE_CAPTION = (f"Chance level: each model's alert days shifted to {CHANCE_SHIFTS:,} random start points "
+                  "on the same days, so the alert rate and run lengths stay the same; p is the share of "
+                  "shifted patterns that catch at least as many shifts. One-sided, not adjusted across "
+                  f"models; the smallest possible p is 1/{CHANCE_SHIFTS + 1:,}.")
+
+
+def chance_table(preds: dict[str, pd.DataFrame], lab: pd.DataFrame,
+                 spec: labels.LabelSpec = labels.FROZEN_SPEC, end: date = DEFAULT_END) -> pd.DataFrame:
+    """:func:`evaluate.chance_recall` on predictions already cut at ``end``. Called only inside the
+    cached loaders, so the placebo shifts run once per data change."""
+    return evaluate.chance_recall(preds, lab["target"], lab["onset"], n_shifts=CHANCE_SHIFTS,
+                                  seed=uncertainty.SEED, horizon=spec.horizon, end=end)
+
+
+def p_text(p: float, n_shifts: int = CHANCE_SHIFTS) -> str:
+    """``p=0.0123``; a p that would print as zero shows as ``p<1/(n+1)``, never ``p=0.000``."""
+    floor = 1 / (n_shifts + 1)
+    if p <= 0:
+        return f"p<{floor:.4f}"
+    return f"p={p:.4f}" if p < 0.001 else f"p={p:.3f}"
+
+
+def chance_text(row: Any, n_shifts: int = CHANCE_SHIFTS) -> str:
+    """"6 of 6 caught; a random alert pattern with the same alert rate catches about 52% (p=0.0005)"."""
+    n = int(row["n_events"])
+    if not n:
+        return "none in period"
+    head = f"{round(row['event_recall'] * n)} of {n} caught"
+    if pd.isna(row["event_recall_placebo"]) or pd.isna(row["event_recall_p"]):
+        return head
+    return (f"{head}; a random alert pattern with the same alert rate catches about "
+            f"{row['event_recall_placebo']:.0%} ({p_text(row['event_recall_p'], n_shifts)})")
+
+
+def shifts_caught(name: str, m: dict[str, Any], chance: pd.DataFrame | None) -> str:
+    if chance is not None and name in chance.index:
+        return chance_text(chance.loc[name], chance.attrs.get("n_shifts", CHANCE_SHIFTS))
+    if not m["n_events"]:
+        return "none in period"
+    return f"{m['event_recall'] * m['n_events']:.0f} of {m['n_events']}"
 
 
 def load_close(con: duckdb.DuckDBPyConnection, symbol: str, end: date = DEFAULT_END) -> pd.Series:
@@ -271,7 +315,7 @@ def load_findings(db_path: str, modified: float, universe: tuple[str, ...],
     score = evaluate.model_scores(returns, cfg, spec.reference_symbol)[evaluate.PERSIST_BASE]
     base, _ = evaluate.walk_forward(score, lab["target"], spec.horizon, cfg.min_train, cfg.step,
                                     cfg.test_start)
-    persist = None
+    persist = chance = None
     if not base.empty:
         preds = {evaluate.PERSIST_BASE: base,
                  evaluate.PERSIST_MODEL: persist_preds(returns[spec.reference_symbol],
@@ -280,7 +324,8 @@ def load_findings(db_path: str, modified: float, universe: tuple[str, ...],
             persist = {name: evaluate.score_predictions(p, lab["onset"], spec.horizon)
                        for name, p in preds.items()}
             evaluate.add_ranges(preds, persist)
-    return {"incremental": inc, "persistence": persist, "end": end}
+            chance = chance_table(preds, lab, spec, end)
+    return {"incremental": inc, "persistence": persist, "chance": chance, "end": end}
 
 
 def _signed(x: float) -> str:
@@ -327,7 +372,7 @@ def persistence_finding(m: dict[str, dict[str, Any]] | None) -> str:
     return " ".join(parts)
 
 
-def persistence_table(m: dict[str, dict[str, Any]]) -> pd.DataFrame:
+def persistence_table(m: dict[str, dict[str, Any]], chance: pd.DataFrame | None = None) -> pd.DataFrame:
     names = {evaluate.PERSIST_BASE: MODEL_NAMES[evaluate.PERSIST_BASE], evaluate.PERSIST_MODEL: PERSIST_NAME}
 
     def rng(x: dict[str, Any], key: str, fmt: str) -> str:
@@ -339,8 +384,7 @@ def persistence_table(m: dict[str, dict[str, Any]]) -> pd.DataFrame:
         "AUC (0.5 = chance)": rng(x, "auc", ".2f"),
         "Alert days followed by a shift": rng(x, "precision", ".1%"),
         "Days with an alert": f"{x['alert_rate']:.1%}",
-        "Shifts caught": f"{x['event_recall'] * x['n_events']:.0f} of {x['n_events']}"
-                         if x["n_events"] else "none in period",
+        "Shifts caught": shifts_caught(n, x, chance),
     } for n, x in m.items()}).T.rename_axis("Model")
 
 
@@ -365,8 +409,9 @@ def show_findings(f: dict[str, Any] | None) -> None:
     st.subheader(f"Does waiting for {evaluate.PERSIST_K} days in a row help the volatility alert?")
     st.markdown(persistence_finding(f["persistence"]))
     if f["persistence"]:
-        st.dataframe(persistence_table(f["persistence"]))
+        st.dataframe(persistence_table(f["persistence"], f.get("chance")))
         st.caption("Same thresholds as the volatility spike model; brackets show 95% ranges.")
+        st.caption(CHANCE_CAPTION)
 
 
 def history_tables(
@@ -693,21 +738,22 @@ def show_status(lab: pd.DataFrame, preds: dict[str, pd.DataFrame],
                         f"it alerts above {row['threshold']:.2f}.")
 
 
-def show_metrics(metrics: dict[str, dict[str, float]]) -> None:
+def show_metrics(metrics: dict[str, dict[str, float]], chance: pd.DataFrame | None = None) -> None:
     table = pd.DataFrame({
         MODEL_NAMES[name]: {
             "AUC (0.5 = chance)": f"{m['auc']:.2f} ({m['auc_lo']:.2f} to {m['auc_hi']:.2f})",
             "Alert days followed by a shift":
                 f"{m['precision']:.1%} ({m['precision_lo']:.1%} to {m['precision_hi']:.1%})",
             "Days with an alert": f"{m['alert_rate']:.1%}",
-            "Shifts caught": f"{m['event_recall'] * m['n_events']:.0f} of {m['n_events']}"
-                             if m["n_events"] else "none in period",
+            "Shifts caught": shifts_caught(name, m, chance),
         } for name, m in metrics.items()
     }).T
     st.dataframe(table)
     base = next(iter(metrics.values()))["base_rate"]
     st.caption(f"For comparison, {base:.1%} of all scored days were followed by a shift. "
                "Brackets show 95% ranges. With so few shifts, even those are rough.")
+    if chance is not None:
+        st.caption(CHANCE_CAPTION)
 
 
 def _auc_scored(m: dict[str, float] | None) -> bool:
@@ -912,7 +958,7 @@ def main() -> None:
         st.caption(PERF_CAPTION)
         show_auc_cards(result["metrics"])
         st.subheader("Details")
-        show_metrics(result["metrics"])
+        show_metrics(result["metrics"], result.get("chance"))
         st.subheader("Scores over time")
         st.caption("Blue line: the model's score. Dashed gray line: its alert threshold, learned from "
                    "earlier data only. Gray bands: stress periods.")
