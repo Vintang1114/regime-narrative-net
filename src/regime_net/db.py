@@ -141,12 +141,21 @@ DDL: tuple[str, ...] = (
         PRIMARY KEY (source, batch_ts)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS suspect_days (
+        date   DATE    NOT NULL,                 -- bar date that failed the refresh guard
+        symbol VARCHAR NOT NULL,
+        reason VARCHAR NOT NULL,                 -- see regime_net.quality
+        PRIMARY KEY (date, symbol, reason)
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_news_published ON news_events (published_at)",
     "CREATE INDEX IF NOT EXISTS idx_signals_available ON sentiment_signals (available_at)",
 )
 
 TABLES: tuple[str, ...] = (
     "prices", "news_events", "sentiment_signals", "llm_cache", "llm_failures", "runs", "news_batches",
+    "suspect_days",
 )
 
 

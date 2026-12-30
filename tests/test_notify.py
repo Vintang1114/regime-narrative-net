@@ -203,6 +203,7 @@ def _csv(tmp_path, synthetic_returns):
 @pytest.mark.parametrize("flag, expected", [("", 0), ("0", 0), ("1", 1)])
 def test_ingest_calls_notify_only_when_enabled(monkeypatch, tmp_path, synthetic_returns, flag, expected):
     monkeypatch.setenv("REGIME_NOTIFY", flag)
+    monkeypatch.setenv("REGIME_UNIVERSE", "SPY,QQQ,TLT,GLD")   # the CSV's symbols, so the guard passes
     monkeypatch.setattr("dotenv.load_dotenv", lambda **_k: False)
     calls = []
     monkeypatch.setattr(notify, "run_safely", lambda *a, **k: calls.append(a))

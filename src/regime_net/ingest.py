@@ -18,14 +18,15 @@ import importlib.metadata
 import json
 import logging
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from pydantic import BaseModel, Field, field_validator
 
-from regime_net import db
+from regime_net import db, quality
 from regime_net.config import Settings
 
 log = logging.getLogger(__name__)
@@ -106,7 +107,34 @@ def _validate_prices(df: pd.DataFrame) -> pd.DataFrame:
     return df.sort_values(["symbol", "ts"]).reset_index(drop=True)
 
 
-def ingest_prices(con, df: pd.DataFrame) -> int:
+MARKET_TZ = ZoneInfo("America/New_York")
+CLOSE_HOUR = 17   # a bar dated today in New York counts as a close only from 17:00 New York time
+
+
+def _now_new_york() -> datetime:
+    return datetime.now(MARKET_TZ)
+
+
+def drop_unfinished_bars(df: pd.DataFrame, clock: Callable[[], datetime] = _now_new_york) -> pd.DataFrame:
+    """Drop rows dated today in New York before 17:00 there, so an intraday bar is never stored as a close.
+
+    ``clock`` returns the current time (tz-aware; naive is read as New York time).
+    """
+    now = clock()
+    now = now.replace(tzinfo=MARKET_TZ) if now.tzinfo is None else now.astimezone(MARKET_TZ)
+    if now.hour >= CLOSE_HOUR or df.empty:
+        return df
+    today = now.date()
+    is_today = pd.to_datetime(df["ts"]).dt.date == today
+    if is_today.any():
+        log.warning("dropped %d price rows dated %s (%s): New York time is %s, before %d:00",
+                    int(is_today.sum()), today, ", ".join(sorted(df.loc[is_today, "symbol"].astype(str))),
+                    now.strftime("%H:%M"), CLOSE_HOUR)
+    return df.loc[~is_today].reset_index(drop=True)
+
+
+def ingest_prices(con, df: pd.DataFrame, clock: Callable[[], datetime] = _now_new_york) -> int:
+    df = drop_unfinished_bars(df, clock)
     n = db.upsert_prices(con, df)
     log.info("upserted %d price rows for %d symbols", n, df["symbol"].nunique())
     return n
@@ -168,22 +196,44 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     con = db.connect(args.db)
+    suspect: list[str] = []
     try:
         if args.cmd == "prices":
             df = (
                 load_prices_csv(args.csv) if args.csv
                 else fetch_yfinance(download_symbols(settings), args.start, args.end)
             )
+            before = quality.existing_dates(con)
             ingest_prices(con, df)
+            suspect = guard_after_ingest(con, quality.existing_dates(con) - before, settings.universe)
         else:
             n = ingest_news(con, load_news_json(args.json))
             log.info("inserted %d new articles", n)
     finally:
         con.close()
-    if args.cmd == "prices" and settings.notify:
+    if args.cmd != "prices":
+        return
+    if suspect:
+        log.warning("latest price day is suspect, skipping notify and post-ingest hooks: %s",
+                    "; ".join(suspect))
+        return
+    if settings.notify:
         notify_after_ingest(args.db, settings.universe)
-    if args.cmd == "prices" and os.environ.get("REGIME_POST_INGEST", "").strip() == "1":
+    if os.environ.get("REGIME_POST_INGEST", "").strip() == "1":
         run_post_ingest_hooks(args.db)
+
+
+def guard_after_ingest(con, new_days, universe: Sequence[str]) -> list[str]:
+    """Run the data-quality guard; returns the latest day's suspect reasons. Never fails the ingest.
+
+    Fails closed: if the guard itself errors, the error is logged and returned as a reason, so the hooks
+    are skipped.
+    """
+    try:
+        return quality.guard(con, new_days, universe)
+    except Exception as e:  # noqa: BLE001
+        log.warning("data-quality guard failed: %s", e)
+        return [f"data-quality guard failed: {e}"]
 
 
 POST_INGEST_GROUP = "regime_net.post_ingest"   # installed packages may register a hook(db_path) here
