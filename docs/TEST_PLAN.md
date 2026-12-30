@@ -99,6 +99,11 @@ Any other signal, prompt, model, horizon or time split is exploratory and will b
 
 ## Changes
 
+- **Clarifications, 29 December 2026, while headlines were being scored and before any result.** Writing
+  the code ([`narrative.py`](../src/regime_net/narrative.py)) raised three details this plan left open. No
+  setting changed. A test day is a trading day with a news signal, a baseline forecast and a known outcome.
+  In the first four test days, the five-day average uses the days there are. A look runs only when every
+  headline up to its last day has been scored or left out, and its first result is the one that counts.
 - **`narrative-v4`, 29 December 2026, after a second trial on the same 20 headlines.** Gemini's free tier
   allows 20 requests a day, too few for this test, so scoring moves to Phi-4 on a local computer. Phi-4
   was finished before 2025, which lets the test start in January 2025 instead of April 2026: 474 test

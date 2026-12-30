@@ -30,6 +30,7 @@ dev = ["ruff>=0.6"]
 regime-ingest = "regime_net.ingest:main"
 regime-news = "regime_net.gdelt:main"
 regime-score = "regime_net.llm_scout:main"
+regime-news-test = "regime_net.narrative:main"
 regime-baseline = "regime_net.dmd:main"
 regime-evaluate = "regime_net.evaluate:main"
 

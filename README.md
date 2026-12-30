@@ -33,6 +33,7 @@
 | `gdelt.py` | Download and filter GDELT headlines, four fixed batches a day | Week 3 ✅ |
 | `labels.py` | Frozen ground-truth stress labels and regime-shift onsets | Week 2 ✅ |
 | `dmd.py` | Hankel DMD, auto rank (Gavish–Donoho), graph features, daily shift score | Week 2 ✅ |
+| `narrative.py` | Daily news signal and the planned test | Week 3 ✅ |
 | `volatility.py` | Second target: SPY volatility over the next 20 days, with a HAR baseline | Week 3 ✅ |
 | `uncertainty.py` | 95% ranges from block resampling | Week 3 ✅ |
 | `test_plan.py` | Frozen settings of the [test plan](docs/TEST_PLAN.md) | Week 3 ✅ |
@@ -104,6 +105,7 @@ make data         # download daily prices for the default 16-ETF universe
 make news         # download GDELT market headlines since January 2025 (about 18 GB of traffic)
 ollama pull phi4:14b   # once: the local model that scores headlines (9 GB; needs ollama.com)
 make score        # score 20 waiting headlines on this computer, free (LIMIT=1000 for more)
+make news-test    # progress of the news test; LOOK=1 runs the first planned look when it is ready
 make baseline     # Hankel-DMD + correlation-graph features and shift score
 make evaluate     # walk-forward: vol-spike baseline vs. DMD scores, logged to `runs`
 make app          # Streamlit dashboard

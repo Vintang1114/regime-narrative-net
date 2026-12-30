@@ -4,9 +4,10 @@ PY     := $(VENV)/bin/python
 START  ?= 2015-01-01
 NEWS_START ?= 2025-01-01
 LIMIT  ?= 20
+LOOK   ?=
 WINDOW ?= 60
 
-.PHONY: help install key data news score score-gemini baseline evaluate test app lint clean
+.PHONY: help install key data news score score-gemini news-test baseline evaluate test app lint clean
 
 help:  ## Show available commands
 	@grep -E "^[a-z-]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -33,6 +34,9 @@ score:  ## Score LIMIT waiting headlines with Phi-4 on this computer (default 20
 
 score-gemini:  ## Score LIMIT headlines from April 2026 with Gemini, for comparison only
 	$(PY) -m regime_net.llm_scout --gemini --start 2026-04-01 --limit $(LIMIT)
+
+news-test:  ## Progress of the news test; LOOK=1 or LOOK=2 runs a planned look once it is ready
+	$(PY) -m regime_net.narrative $(if $(LOOK),--look $(LOOK))
 
 baseline:  ## Run the pure-math rolling DMD baseline and log a run
 	$(PY) -m regime_net.dmd --window $(WINDOW)
