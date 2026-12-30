@@ -3,10 +3,11 @@
 import json
 from datetime import date
 
+import numpy as np
 import pandas as pd
 import pytest
 
-from regime_net import db, evaluate, holdout
+from regime_net import db, evaluate, holdout, uncertainty
 from regime_net.config import Settings
 
 CFG = evaluate.WalkForwardConfig(min_train=300, step=60, dmd_window=40, dmd_delays=3,
@@ -182,3 +183,55 @@ def test_cli_prints_reading_rule_before_look(no_db, capsys, monkeypatch, tmp_pat
     with pytest.raises(AssertionError, match="opened a database"):
         evaluate.main(["--db", str(no_db / "never.duckdb"), "--end", "2026-03-01", "--holdout-look", "a"])
     assert "success if the range is above 0." in capsys.readouterr().out
+
+
+def _log(tmp_path, *rows):
+    log = tmp_path / "HOLDOUT_LOG.md"
+    table = "".join(f"| {i} | {written} | {rules} | {look} | |\n" for i, written, rules, look in rows)
+    names = "".join(f"- `{row[0]}`: metric x.\n" for row in rows)
+    log.write_text("## Ideas\n\n| id | date written | rules | holdout look date | result |\n"
+                   f"|--|--|--|--|--|\n{table}\n## Reading rule\n\n### Per idea\n\n{names}")
+    return log
+
+
+def test_family_size_skips_exploratory_and_freezes_at_first_look(tmp_path):
+    rows = [("a", "2026-12-30", "r", ""), ("b", "2026-12-30", "r", ""),
+            ("e", "2026-12-30", "EXPLORATORY (x). r", "")]
+    log = _log(tmp_path, *rows)
+    assert holdout.family_size(log) == 2
+    assert "K=2" in holdout.check_holdout(date(2026, 3, 1), "a", log)
+    log = _log(tmp_path, ("a", "2026-12-30", "r", "2027-01-05"), *rows[1:],
+               ("same-day", "2027-01-05", "r", ""), ("late", "2027-01-06", "r", ""))
+    assert holdout.family_size(log) == 3
+    assert "K=3" in holdout.check_holdout(date(2026, 3, 1), "b", log)
+    assert "descriptive only" in holdout.check_holdout(date(2026, 3, 1), "late", log)
+    assert "Exploratory" in holdout.check_holdout(date(2026, 3, 1), "e", log)
+
+
+def test_public_log_family_size():
+    ideas = holdout.logged_ideas()
+    assert holdout.family_size() == len(ideas) - 1          # all but episode-speed
+    assert "**Multiple looks.**" in holdout.HOLDOUT_LOG.read_text()
+
+
+def test_corrected_level_widens_range_and_k1_is_unchanged():
+    assert holdout.corrected_level(1) == 0.95
+    with pytest.raises(ValueError, match="K must be"):
+        holdout.corrected_level(0)
+    values = np.random.default_rng(1).normal(size=300)
+    idx = uncertainty.block_indices(values.size)
+
+    def stat(rows):
+        return float(values[rows].mean())
+
+    lo, hi = uncertainty.interval(stat, idx)
+    assert uncertainty.interval(stat, idx, holdout.corrected_level(1)) == (lo, hi)
+    wide_lo, wide_hi = uncertainty.interval(stat, idx, holdout.corrected_level(3))
+    assert wide_lo < lo and wide_hi > hi
+
+
+def test_verdict_uses_corrected_range_and_descriptive():
+    assert holdout.verdict(0.01, 0.2, corrected=(-0.01, 0.22)) == "inconclusive"
+    assert holdout.verdict(0.05, 0.2, corrected=(0.01, 0.22)) == "success"
+    assert holdout.verdict(0.05, 0.2, n_onsets=2, corrected=(0.01, 0.22)) == "inconclusive"
+    assert holdout.verdict(0.05, 0.2, descriptive=True) == "descriptive"

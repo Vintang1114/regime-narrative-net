@@ -3,7 +3,8 @@
 Every day from :data:`HOLDOUT_START` on is a locked holdout. A run that reaches it must name an
 idea written in ``docs/HOLDOUT_LOG.md`` (``--holdout-look IDEA_ID``) that has not had its one look
 and has a reading rule (``### Per idea`` under ``## Reading rule``), written before the look, that says
-how the look is judged. :func:`verdict` applies the shared part of that rule.
+how the look is judged. :func:`verdict` applies the shared part of that rule, including the
+multiple-look correction (:func:`family_size`, :func:`corrected_level`).
 """
 
 from __future__ import annotations
@@ -94,12 +95,51 @@ def reading_rules(path: Path = HOLDOUT_LOG) -> dict[str, str]:
     return {k: v for k, v in rules.items() if v}
 
 
-def verdict(lo: float, hi: float, bound: float = 0.0, n_onsets: int | None = None) -> str:
+def _exploratory(row: dict[str, str]) -> bool:
+    return row["rules"].upper().startswith("EXPLORATORY")
+
+
+def first_look_date(path: Path = HOLDOUT_LOG) -> str | None:
+    """ISO date of the earliest holdout look written in the log, or ``None`` before any look."""
+    return min((r["holdout look date"] for r in logged_ideas(path).values() if r["holdout look date"]),
+               default=None)
+
+
+def family_size(path: Path = HOLDOUT_LOG) -> int:
+    """K: the non-exploratory ids in the Ideas table, frozen on the day of the first look."""
+    first = first_look_date(path)
+    return sum(not _exploratory(r) and (first is None or r["date written"] <= first)
+               for r in logged_ideas(path).values())
+
+
+def added_after_first_look(idea_id: str, path: Path = HOLDOUT_LOG) -> bool:
+    """True if the idea was written after the day of the first look: it can only be descriptive."""
+    first = first_look_date(path)
+    return first is not None and logged_ideas(path)[idea_id]["date written"] > first
+
+
+def corrected_level(k: int) -> float:
+    """Level of the range a success needs when K ids share the holdout: ``1 - 0.05 / K``."""
+    if k < 1:
+        raise ValueError("K must be >= 1")
+    return 1 - 0.05 / k
+
+
+def verdict(lo: float, hi: float, bound: float = 0.0, n_onsets: int | None = None, *,
+            corrected: tuple[float, float] | None = None, descriptive: bool = False) -> str:
     """Read one look by the holdout log's reading rule: success / wrong direction / inconclusive.
 
     ``lo``-``hi`` is the metric's 95% range; success means it lies wholly above ``bound``. Pass
     ``n_onsets`` for a claim about events: fewer than :data:`MIN_ONSETS` is always inconclusive.
+
+    For a holdout look pass ``corrected``, the same metric's range at
+    :func:`corrected_level` of :func:`family_size`; it then decides instead of ``lo``-``hi``.
+    ``descriptive`` (an id added after the first look) gives no success verdict at all.
     """
+    if descriptive:
+        return "descriptive"
+    if corrected is not None:
+        lo, hi = corrected
     if n_onsets is not None and n_onsets < MIN_ONSETS:
         return "inconclusive"
     if math.isnan(lo) or math.isnan(hi) or lo <= bound <= hi:
@@ -133,7 +173,14 @@ def check_holdout(end: date, holdout_look: str | None, log_path: Path = HOLDOUT_
     if not rule:
         raise ValueError(f"holdout idea {holdout_look!r} has no reading rule in {log_path.name} "
                          "(a line under '### Per idea'). Write how its look will be read before the look.")
-    return look_notice(holdout_look, rule)
+    notice = look_notice(holdout_look, rule)
+    if _exploratory(row):
+        return notice + "\nExploratory: no success verdict."
+    if added_after_first_look(holdout_look, log_path):
+        return notice + "\nAdded after the first look: descriptive only, no success verdict."
+    k = family_size(log_path)
+    return notice + (f"\nMultiple looks: K={k}, so success needs the range at level "
+                     f"{corrected_level(k):.4f} to be above 0; print the 95% range too.")
 
 
 def look_notice(idea_id: str, rule: str) -> str:

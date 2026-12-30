@@ -27,6 +27,11 @@ Written 2026-12-30, before any holdout look. It applies to every id above and to
   (`regime_net.uncertainty`, 60-day blocks, 2000 resamples, seed 0) for AUC and AUC differences, and
   the Wilson range for event recall. A range on the other side is "wrong direction", not a success,
   and its sign is not flipped.
+- **Multiple looks.** K is the number of non-exploratory ids in the Ideas table on the day of the
+  first holdout look, frozen then. Every id's success needs its AUC-difference range at level
+  1-0.05/K to be above 0; "the range" in the lines under "Per idea" means this corrected range. The
+  95% range is printed too, and cannot on its own make a success. Ids added after the first look
+  (date written later than that day) can only be descriptive.
 - **Inconclusive:** a range that includes the bound. Any claim about events (event recall, warned
   onsets) is also inconclusive when fewer than 5 label onsets are scored in the look, whatever the
   range shows: a 1/1 or 2/2 is not a win. The floor of 5 is fixed here.
