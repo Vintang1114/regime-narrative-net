@@ -77,9 +77,11 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `boosting.py` | Fixed-spec gradient boosting warning model (needs the `ml` extra) | ✅ |
 | `extended.py` | Same walk-forward from 2005, DMD universe = symbols with data over each fold (idea `extended-history`) | ✅ |
 | `episodes.py` | Sudden crashes vs. slow grinds in four past episodes | ✅ exploratory |
+| `spells.py` | Alert spells: how many, how long, and whether a caught onset had a new alert or a stale one | ✅ exploratory |
 | `markets.py` | The same warning models with QQQ, IWM, EEM, TLT, HYG and GLD as the target | ✅ |
 | `volatility.py` | Second target: SPY volatility over the next 20 days, with a HAR baseline | ✅ |
 | `uncertainty.py` | 95% ranges from block resampling | ✅ |
+| `coverage.py` | Synthetic check: how often the paired block range of an AUC difference misses a true 0 | ✅ synthetic |
 | `llm_scout.py` | Prompting, cache-first scoring, signal timestamps | Phi-4 and Gemini work; Claude stubbed |
 | `narrative.py` | Daily news signal and the planned test | Built; result locked until the planned look |
 | `test_plan.py` | Frozen settings of the [test plan](docs/TEST_PLAN.md) | ✅ |
@@ -138,6 +140,13 @@ logged in `runs` with its config, label fingerprint and git SHA.
 **Second target (`volatility.py`).** Regime shifts are rare, so SPY's volatility over the next 20
 trading days is tested too. The baseline is a HAR-type regression on 5-, 20- and 60-day volatility, and
 a signal has to explain what that baseline misses. Metrics carry 95% ranges from resampling 60-day blocks.
+
+**Are the ranges wide enough? (`coverage.py`).** With about 250 holdout days there are only about 4
+blocks of 60, and such ranges tend to be too narrow. `python -m regime_net.coverage` simulates persistent
+scores and clustered 20-day onset targets where the true AUC difference is 0 (synthetic only, seeded,
+about a minute) and reports how often the 95% range, and the corrected range at K=6, lies wholly above or
+below 0 at n=250 and n=2137. Declared in advance: if one side exceeds 5% at n=250, a 2026-only range is
+read as inconclusive.
 
 **Test plan.** How the news signal will be judged was written down before any headline was scored:
 [docs/TEST_PLAN.md](docs/TEST_PLAN.md).
