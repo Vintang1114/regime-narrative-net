@@ -17,7 +17,7 @@ from regime_net import gdelt, llm_scout
 class TestPlan:
     __test__ = False                       # tells pytest this is not a test class
 
-    version: str = "narrative-v2"
+    version: str = "narrative-v3"
     model: str = "gemini-3.8-flash"
     thinking_level: str = "low"
     reply_format: str = "json-schema"

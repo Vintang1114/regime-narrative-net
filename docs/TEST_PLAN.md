@@ -1,7 +1,8 @@
 # Test plan: does news add anything to volatility?
 
-**Plan:** `narrative-v2`. **Written:** 29 December 2026, before any headline was scored by a language
-model. Each version takes effect with the commit that adds it; see [Changes](#changes). The settings are pinned in
+**Plan:** `narrative-v3`. **Written:** 29 December 2026. Versions 1 and 2 came before any headline was
+scored by a language model. Version 3 came after a trial of 20 headlines, before the rest were scored.
+Each version takes effect with the commit that adds it; see [Changes](#changes). The settings are pinned in
 [`test_plan.py`](../src/regime_net/test_plan.py), and a test fails if any of them changes.
 
 ## Question
@@ -15,6 +16,8 @@ volatility model already expected?
   on them, including the April to December 2026 part of the test period.
 - About 90 sampled headlines from four days (8–9 April and 19–20 November 2026) were read to tune the
   headline filter. The filter was then frozen. Headlines were not compared with later prices.
+- The first 20 headlines (1 April 2026) had been scored with the version 2 prompt, and those
+  scores were read next to the headlines. They were not compared with later prices.
 - The main test was chosen by simulation with artificial signals, not by looking at news results.
 
 ## Main test
@@ -23,7 +26,7 @@ volatility model already expected?
 |---|---|
 | Test period | Trading days from 1 April 2026. Google's model card gives a March 2026 knowledge cutoff |
 | News | GDELT headlines, four fixed batches a day, filter `gdelt-headlines-v1` |
-| Scoring | `gemini-3.8-flash`, prompt `sentiment-v0.1.0`, one score per headline |
+| Scoring | `gemini-3.8-flash`, prompt `sentiment-v0.2.0`, one score per headline |
 | Model settings | `low` thinking, replies restricted to the score format, at most 4,096 output tokens |
 | Outcome | Log of SPY's mean squared daily return over the next 20 trading days |
 | Baseline | `vol_har`: walk-forward regression on 5-, 20- and 60-day volatility |
@@ -90,6 +93,12 @@ Any other signal, prompt, model, horizon or time split is exploratory and will b
 
 ## Changes
 
+- **`narrative-v3`, 29 December 2026, after a trial of 20 headlines.** The old prompt asked for "bearish to
+  bullish" without saying for what, so some scores described oil or the dollar instead of stocks. For
+  example, two headlines about the US leaving Iran scored −0.80 (oil falls) and +0.70 (stocks rise). The
+  new prompt, `sentiment-v0.2.0`, asks what the news means for US stocks overall. The reason was the
+  wording of the scores, not market outcomes. All headlines, including those 20, are scored with the new
+  prompt. The 20 old scores are kept under the old prompt version and are not used.
 - **`narrative-v2`, 29 December 2026, before any scoring.** Version 1 did not say how much Gemini should
   think before answering, what reply format to enforce, or how long a reply may be. These can affect the
   scores, so they are now fixed. `low` was chosen because rating one headline is a short task and

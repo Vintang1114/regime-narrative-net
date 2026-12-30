@@ -37,14 +37,17 @@ MAX_RETRIES = 3              # extra tries after a first invalid reply
 MAX_OUTPUT_TOKENS = 4096     # includes thinking; stops a runaway reply from getting expensive
 
 # Bump this whenever the prompt text or output schema changes. It is part of the cache key.
-PROMPT_VERSION = "sentiment-v0.1.0"
+PROMPT_VERSION = "sentiment-v0.2.0"
 
 PROMPT_TEMPLATE = """You are a macro market analyst. Read the article and answer ONLY with JSON:
-{{"sentiment": <float -1..1, bearish..bullish>,
+{{"sentiment": <float -1..1, what this news means for US stocks overall (S&P 500):
+                -1 very bad, 0 neutral or unrelated, 1 very good>,
   "confidence": <float 0..1>,
   "regime_relevance": <float 0..1, how much this could shift cross-asset correlations>,
   "narrative": "<= 20 words naming the dominant market narrative"}}
 
+If the article is about something else, such as oil, the dollar, bonds, another country or a single
+company, still rate what it means for US stocks overall, not for that asset.
 Use only information in the article. Do not use knowledge of later events.
 
 Tickers: {symbols}
