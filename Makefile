@@ -10,7 +10,7 @@ WINDOW ?= 60
 PYTHON ?= python3.14
 DEST   ?= $(HOME)/Desktop/Regime Dashboard.command
 
-.PHONY: help install lock key data check-data news score score-gemini news-test baseline evaluate notify test app launcher mac-app daily-refresh-install daily-refresh-uninstall lint leak-scan clean
+.PHONY: help install lock key data check-data news score score-gemini news-test baseline evaluate incremental notify test app launcher mac-app daily-refresh-install daily-refresh-uninstall lint leak-scan clean
 
 help:  ## Show available commands
 	@grep -E "^[a-z-]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -57,6 +57,9 @@ baseline:  ## Run the pure-math rolling DMD baseline and log a run
 
 evaluate:  ## Walk-forward eval of both targets, with 95% ranges
 	$(PY) -m regime_net.evaluate --window $(WINDOW)
+
+incremental:  ## Does the DMD score add warning value on top of volatility? Logs a run
+	$(PY) -m regime_net.incremental
 
 notify:  ## Mac notification if a warning model newly turned on today (DRY=1 just prints)
 	$(PY) -m regime_net.notify $(if $(DRY),--dry-run)
