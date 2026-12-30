@@ -16,8 +16,8 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import json
-import os
 import logging
+import os
 from collections.abc import Sequence
 from datetime import date, datetime
 from pathlib import Path
