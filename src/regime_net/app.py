@@ -57,6 +57,8 @@ FRESH_BATCH_SQL = "SELECT max(fetched_at) FROM news_batches"
 LAST_OK_SQL = ("SELECT kind, max(started_at) AS last_ok FROM runs WHERE status = 'ok' "
                "GROUP BY kind ORDER BY kind")
 FRESH_SQL = [RECENT_RUNS_SQL, FRESH_PRICE_SQL, FRESH_NEWS_SQL, FRESH_BATCH_SQL, LAST_OK_SQL]
+CLOSE_SQL = "SELECT ts, adj_close FROM prices WHERE symbol = ? AND ts <= ? ORDER BY ts"
+TODAY_CHART_DAYS = 250
 
 
 def _fetch_or_none(con: duckdb.DuckDBPyConnection, sql: str, params: list[Any] | None = None) -> Any:
@@ -93,6 +95,7 @@ def load_analysis(
         returns = db.load_log_returns(con, universe)
         runs = con.execute(RECENT_RUNS_SQL).df()
         fresh = load_freshness(con, spec.reference_symbol, runs)
+        close = load_close(con, spec.reference_symbol)
     finally:
         con.close()
     if returns.empty or spec.reference_symbol not in returns:
@@ -115,8 +118,14 @@ def load_analysis(
         spec.reference_symbol,
     ) if perf["scores"] else {}
     return {"labels": lab, "preds": preds, "metrics": metrics, "runs": runs, "vol": vol,
-            "fresh": fresh, "extra_preds": extra, "perf_end": DEFAULT_END,
+            "fresh": fresh, "extra_preds": extra, "perf_end": DEFAULT_END, "close": close,
             **history_tables(perf["returns"], cfg, spec, perf["labels"], perf["preds"])}
+
+
+def load_close(con: duckdb.DuckDBPyConnection, symbol: str, end: date = DEFAULT_END) -> pd.Series:
+    """Daily adjusted close of ``symbol`` up to ``end`` only, for the Today chart."""
+    df = con.execute(CLOSE_SQL, [symbol, pd.Timestamp(end)]).df()
+    return pd.Series(df["adj_close"].to_numpy(), index=pd.DatetimeIndex(df["ts"]), name="close")
 
 
 def _walk_forward_all(scores: dict[str, pd.Series], lab: pd.DataFrame, cfg: evaluate.WalkForwardConfig,
@@ -195,7 +204,31 @@ def behind_words(days: int | None) -> str:
     return f"Data is {days} day{'s' if days != 1 else ''} behind today."
 
 
-def show_today(s: dict[str, Any]) -> None:
+def today_chart_data(close: pd.Series, alerts: pd.Series | None, end: date = DEFAULT_END,
+                     days: int = TODAY_CHART_DAYS) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The last ``days`` closes up to ``end``, and the spans where ``alerts`` was on.
+
+    Days without a score count as no alert. Nothing after ``end`` is shown: 2026 is the locked holdout.
+    """
+    close = close.loc[close.index <= pd.Timestamp(end)].tail(days)
+    frame = close.rename("close").to_frame()
+    on = pd.Series(False, index=frame.index)
+    if alerts is not None and len(alerts):
+        on = alerts.astype(bool).reindex(frame.index, fill_value=False)
+    return frame, stress_spans(on)
+
+
+def today_chart(close: pd.Series, alerts: pd.Series | None,
+                spec: labels.LabelSpec = labels.FROZEN_SPEC) -> alt.LayerChart | None:
+    """Compact close chart with the volatility spike alert periods shaded, or None with no prices."""
+    frame, spans = today_chart_data(close, alerts)
+    if frame.empty:
+        return None
+    return _line_chart(frame, spans, "close", f"{spec.reference_symbol} close", ",.0f", height=130,
+                       zero=False)
+
+
+def show_today(s: dict[str, Any], chart: alt.TopLevelMixin | None = None) -> None:
     """The read-only summary at the top of the page, from the cached analysis."""
     with st.container(border=True):
         when = "no data" if s["as_of"] is None else f"{s['as_of']:%d %B %Y}"
@@ -205,6 +238,11 @@ def show_today(s: dict[str, Any]) -> None:
             value = "No score" if alert is None else ("Alert" if alert else "No alert")
             col.metric(REPORTED_NAMES[name], value)
         st.markdown(f"**{today_line(s)}** Research signals only, not trading advice.")
+        if chart is not None:
+            show_chart(chart)
+            st.caption(f"{labels.FROZEN_SPEC.reference_symbol} close, last {TODAY_CHART_DAYS} trading days "
+                       f"up to {DEFAULT_END.isoformat()}. Gray bands: {MODEL_NAMES[evaluate.PERSIST_BASE]} "
+                       f"alert on. {DEFAULT_END.year + 1} is locked for the planned holdout check.")
 
 
 # --------------------------------------------------------------------------- research findings
@@ -499,6 +537,30 @@ def show_news_progress(progress: dict[str, Any], plan: TestPlan = PLAN) -> None:
             st.caption(" ".join(notes))
 
 
+CHART_THEMES = {
+    "Light": {"background": "#ffffff", "text": "#31333f", "grid": "#e6e9ef", "domain": "#bfc5d2"},
+    "Dark": {"background": "#0e1117", "text": "#e6e6e6", "grid": "#262b36", "domain": "#4a5060"},
+}
+THEME_KEY = "chart_theme"
+
+
+def themed(chart: alt.TopLevelMixin, name: str) -> alt.TopLevelMixin:
+    """``chart`` with the light or dark colors applied to its background, axes and legend."""
+    t = CHART_THEMES[name]
+    return (chart.configure(background=t["background"])
+            .configure_axis(labelColor=t["text"], titleColor=t["text"], gridColor=t["grid"],
+                            domainColor=t["domain"], tickColor=t["domain"])
+            .configure_legend(labelColor=t["text"], titleColor=t["text"])
+            .configure_title(color=t["text"])
+            .configure_view(stroke=None))
+
+
+def show_chart(chart: alt.TopLevelMixin) -> None:
+    """Draw ``chart`` in the theme picked in the sidebar (Light by default)."""
+    name = st.session_state.get(THEME_KEY, "Light")
+    st.altair_chart(themed(chart, name if name in CHART_THEMES else "Light"), theme=None)
+
+
 def stress_spans(stress: pd.Series) -> pd.DataFrame:
     """Start and end date of each unbroken run of stress days."""
     days = stress.index.to_series()[stress]
@@ -508,12 +570,12 @@ def stress_spans(stress: pd.Series) -> pd.DataFrame:
 
 def _line_chart(
     frame: pd.DataFrame, spans: pd.DataFrame, column: str, title: str, fmt: str, limit: str | None = None,
-    height: int = 170,
+    height: int = 170, zero: bool = True,
 ) -> alt.LayerChart:
     """One series with stress periods shaded, an optional dashed limit, and a hover crosshair."""
     data = frame.rename_axis("date").reset_index()
     x = alt.X("date:T", title=None)
-    y = alt.Y(f"{column}:Q", title=None, axis=alt.Axis(format=fmt, tickCount=4))
+    y = alt.Y(f"{column}:Q", title=None, axis=alt.Axis(format=fmt, tickCount=4), scale=alt.Scale(zero=zero))
     hover = alt.selection_point(nearest=True, on="pointerover", fields=["date"], empty=False)
     tips = [alt.Tooltip("date:T", title="Date"), alt.Tooltip(f"{column}:Q", title=title, format=fmt)]
     layers = [
@@ -726,7 +788,7 @@ def show_volatility(vol: dict[str, dict[str, Any]]) -> None:
     st.markdown("**Does adding DMD improve the forecast?** Each dot shows how much lower the forecast "
                 "loss is than the baseline's. Right of zero = better; the gray line is the 95% range.")
     if any(name != volatility.BASELINE for name in vol):
-        st.altair_chart(_gain_chart(vol))
+        show_chart(_gain_chart(vol))
     else:
         st.info("No DMD forecasts to compare yet.")
     st.dataframe(volatility_table(vol))
@@ -796,6 +858,8 @@ def main() -> None:
     st.sidebar.markdown("**What is this?** A research dashboard that scores market stress from "
                         "prices with open, reproducible models. It is not trading advice.")
     period = st.sidebar.selectbox("Period shown", list(PERIODS), index=1)
+    st.sidebar.radio("Chart theme", list(CHART_THEMES), key=THEME_KEY, horizontal=True,
+                     help="Colors of the charts only. The page's own theme is set in Streamlit's settings.")
     with st.sidebar.form("dmd_window"):
         window = st.slider("DMD window (days)", 20, 250, 60, step=5)
         st.form_submit_button("Apply")
@@ -824,8 +888,10 @@ def main() -> None:
     shown = lab.loc[start:]
     spans = stress_spans(shown["stress"])
     spec = labels.FROZEN_SPEC
+    base = preds.get(evaluate.PERSIST_BASE)
     show_today(today_summary(result["fresh"]["last_price"], {**preds, **result["extra_preds"]},
-                             date.today()))
+                             date.today()),
+               today_chart(result["close"], None if base is None else base["alert"]))
     overview, warnings, findings, vol, news, *plugin_tab, runs = st.tabs(TABS)
 
     with overview:
@@ -837,7 +903,7 @@ def main() -> None:
         show_status(lab, preds)
         st.subheader(f"{spec.reference_symbol} drop from its {window_words(spec.drawdown_lookback)} high")
         st.caption(f"Gray bands mark stress. {stress_rule(spec)}")
-        st.altair_chart(_line_chart(shown[["drawdown"]], spans, "drawdown", "Drop", ".0%"))
+        show_chart(_line_chart(shown[["drawdown"]], spans, "drawdown", "Drop", ".0%"))
 
     with warnings:
         st.subheader("Which model warns best?")
@@ -852,7 +918,7 @@ def main() -> None:
                    "earlier data only. Gray bands: stress periods.")
         for i, (name, p) in enumerate(preds.items()):
             with st.expander(MODEL_NAMES[name], expanded=(i == 0)):
-                st.altair_chart(_line_chart(p.loc[start:, ["score", "threshold"]], spans,
+                show_chart(_line_chart(p.loc[start:, ["score", "threshold"]], spans,
                                             "score", "Score", ".2f", "threshold", height=200))
         show_history(result)
 

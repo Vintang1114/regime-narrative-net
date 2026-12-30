@@ -10,7 +10,7 @@ WINDOW ?= 60
 PYTHON ?= python3.14
 DEST   ?= $(HOME)/Desktop/Regime Dashboard.command
 
-.PHONY: help install lock key data check-data news score score-gemini news-test baseline evaluate notify test app launcher mac-app lint leak-scan clean
+.PHONY: help install lock key data check-data news score score-gemini news-test baseline evaluate notify test app launcher mac-app daily-refresh-install daily-refresh-uninstall lint leak-scan clean
 
 help:  ## Show available commands
 	@grep -E "^[a-z-]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -75,6 +75,12 @@ launcher:  ## Put a double-click 'Regime Dashboard' launcher on your Desktop (Ma
 mac-app:  ## Build a native 'Regime Dashboard.app' with a Dock icon (Mac; DEST=dir, default ~/Applications)
 	DEST="$(if $(filter command line environment,$(origin DEST)),$(DEST),$(HOME)/Applications)" \
 		VENV="$(abspath $(VENV))" bash scripts/build_mac_app.sh
+
+daily-refresh-install:  ## Opt-in: refresh prices weekdays at 18:30 with a Mac LaunchAgent (not part of mac-app)
+	$(PY) -m regime_net.launchagent install --repo "$(CURDIR)" --venv "$(abspath $(VENV))"
+
+daily-refresh-uninstall:  ## Remove the daily price refresh LaunchAgent
+	$(PY) -m regime_net.launchagent uninstall
 
 lint:  ## Lint with ruff
 	$(PY) -m ruff check src tests

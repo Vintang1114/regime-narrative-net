@@ -123,6 +123,14 @@ It builds `~/Applications/Regime Dashboard.app`: the dashboard in its own window
 no Terminal. Closing the window or pressing ⌘Q stops the dashboard. Logs go to
 `~/Library/Logs/RegimeDashboard.log`. To pin it, drag the app from Applications into the Dock. Moved the repo? Run `make mac-app` again.
 
+**Daily refresh (Mac, opt-in):** `make daily-refresh-install` adds a LaunchAgent
+(`~/Library/LaunchAgents/com.regime-narrative-net.daily-refresh.plist`) that runs
+`regime-ingest prices --yfinance` from `.venv` at 18:30 local time, Monday to Friday, in the repo folder.
+The ingest reads `.env` itself, so `REGIME_NOTIFY` and `REGIME_POST_INGEST` work as usual; the plist holds
+paths only, no keys. Output goes to `~/Library/Logs/regime-narrative-net/daily-refresh.log`.
+`make mac-app` never installs it; `make daily-refresh-uninstall` removes it. A Mac that is asleep at
+18:30 runs it when it wakes. Moved the repo? Run the install again.
+
 LLM keys (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`) are optional: `make score-gemini` uses Gemini
 for comparison, and Phi-4 needs no key. Put them in `.env`, along with a pinned `GEMINI_MODEL`; that file is git-ignored.
 

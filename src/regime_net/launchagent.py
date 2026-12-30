@@ -1,0 +1,99 @@
+"""Opt-in daily price refresh on a Mac: ``make daily-refresh-install`` / ``make daily-refresh-uninstall``.
+
+Writes a LaunchAgent plist to ``~/Library/LaunchAgents`` that runs ``regime-ingest prices --yfinance``
+from the repo's virtualenv at 18:30 local time on weekdays, with the repo as the working directory so
+the ingest loads ``.env`` itself (REGIME_NOTIFY, REGIME_POST_INGEST, ...). The plist holds paths only,
+never an environment variable or a secret. ``make mac-app`` never installs it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import plistlib
+import subprocess
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+LABEL = "com.regime-narrative-net.daily-refresh"
+HOUR, MINUTE = 18, 30
+WEEKDAYS = (1, 2, 3, 4, 5)   # launchd: 0 and 7 are Sunday
+LOG_NAME = "daily-refresh.log"
+
+Runner = Callable[..., subprocess.CompletedProcess]
+
+
+def plist_path(home: Path) -> Path:
+    return home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+
+
+def log_dir(home: Path) -> Path:
+    return home / "Library" / "Logs" / "regime-narrative-net"
+
+
+def build_plist(repo: Path, venv: Path, home: Path) -> dict[str, Any]:
+    """The LaunchAgent as a dict: the template with this machine's absolute paths filled in."""
+    log = str(log_dir(home) / LOG_NAME)
+    return {
+        "Label": LABEL,
+        "ProgramArguments": [str(venv / "bin" / "regime-ingest"), "prices", "--yfinance"],
+        "WorkingDirectory": str(repo),
+        "StartCalendarInterval": [{"Weekday": d, "Hour": HOUR, "Minute": MINUTE} for d in WEEKDAYS],
+        "StandardOutPath": log,
+        "StandardErrorPath": log,
+        "RunAtLoad": False,
+        "ProcessType": "Background",
+    }
+
+
+def _domain() -> str:
+    return f"gui/{os.getuid()}"
+
+
+def install(repo: Path, venv: Path, home: Path, run: Runner = subprocess.run) -> Path:
+    """Write the plist and (re)load it with launchctl. Returns the plist path."""
+    exe = venv / "bin" / "regime-ingest"
+    if not exe.exists():
+        raise SystemExit(f"No {exe}; run 'make install' first.")
+    path = plist_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    log_dir(home).mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as fh:
+        plistlib.dump(build_plist(repo, venv, home), fh)
+    run(["launchctl", "bootout", _domain(), str(path)], check=False, capture_output=True)
+    run(["launchctl", "bootstrap", _domain(), str(path)], check=True)
+    return path
+
+
+def uninstall(home: Path, run: Runner = subprocess.run) -> bool:
+    """Unload and delete the plist. Returns False when it was not installed."""
+    path = plist_path(home)
+    if not path.exists():
+        return False
+    run(["launchctl", "bootout", _domain(), str(path)], check=False, capture_output=True)
+    path.unlink()
+    return True
+
+
+def main(argv: Sequence[str] | None = None, run: Runner = subprocess.run) -> None:
+    parser = argparse.ArgumentParser(prog="python -m regime_net.launchagent",
+                                     description="Install or remove the daily price refresh.")
+    parser.add_argument("action", choices=["install", "uninstall"])
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--venv", type=Path, default=None)
+    parser.add_argument("--home", type=Path, default=Path.home())
+    args = parser.parse_args(argv)
+    repo = args.repo.resolve()
+    if args.action == "install":
+        path = install(repo, (args.venv or repo / ".venv").absolute(), args.home, run)
+        print(f"Installed: {path}\nRuns weekdays at {HOUR}:{MINUTE:02d}; "
+              f"log in {log_dir(args.home) / LOG_NAME}")
+    elif uninstall(args.home, run):
+        print(f"Removed: {plist_path(args.home)}")
+    else:
+        print("The daily refresh was not installed.")
+
+
+if __name__ == "__main__":
+    main()

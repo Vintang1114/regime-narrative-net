@@ -6,8 +6,10 @@ from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
+import altair as alt
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
@@ -715,3 +717,68 @@ def test_performance_cut_reuses_inputs_when_data_stops_by_end(synthetic_returns)
     assert out["labels"] is lab and out["scores"] is scores and out["preds"] is preds
     early = app.performance_cut(rets, cfg, spec, lab, preds, scores, end=date(2019, 6, 1))
     assert early["returns"].empty and early["preds"] == {}
+
+
+# --------------------------------------------------------------------------- Today chart and chart theme
+
+
+def test_today_chart_data_last_250_days_up_to_cut_with_alert_spans():
+    idx = pd.bdate_range("2024-06-03", "2026-03-31", name="ts")
+    close = pd.Series(np.linspace(400, 600, len(idx)), index=idx)
+    alerts = pd.Series(False, index=idx[100:])          # no score before day 100
+    on = idx[(idx >= "2025-03-03") & (idx <= "2025-03-14")]
+    alerts[on] = True
+    alerts[alerts.index > pd.Timestamp(DEFAULT_END)] = True       # holdout alerts must never be shaded
+    frame, spans = app.today_chart_data(close, alerts)
+    assert len(frame) == app.TODAY_CHART_DAYS == 250
+    assert frame.index[-1] == pd.Timestamp(DEFAULT_END)
+    assert list(spans["start"]) == [on[0]] and list(spans["end"]) == [on[-1]]
+    frame, spans = app.today_chart_data(close.iloc[:50], None)
+    assert len(frame) == 50 and spans.empty
+
+
+def test_load_close_stops_at_cut(synthetic_returns, tmp_path):
+    rets = synthetic_returns(n=1900, crash_at=800)
+    rets.index = pd.bdate_range("2019-01-01", periods=len(rets), name="ts")
+    _write_prices(tmp_path / "test.duckdb", rets)
+    con = db.connect(tmp_path / "test.duckdb", read_only=True)
+    close = app.load_close(con, "SPY")
+    con.close()
+    assert close.index[-1] <= pd.Timestamp(DEFAULT_END) and len(close) > 250
+
+
+def test_themed_sets_light_and_dark_colors():
+    chart = alt.Chart(pd.DataFrame({"a": [1]})).mark_point().encode(x="a:Q")
+    for name, t in app.CHART_THEMES.items():
+        config = app.themed(chart, name).to_dict()["config"]
+        assert config["background"] == t["background"]
+        assert config["axis"]["labelColor"] == t["text"] and config["axis"]["gridColor"] == t["grid"]
+    assert app.CHART_THEMES["Light"]["background"] != app.CHART_THEMES["Dark"]["background"]
+
+
+def _today_box_charts(at):
+    return [c for c in at.main.children[1].get("vega_lite_chart")]
+
+
+def test_today_box_has_spy_chart_and_theme_toggle(run_app, synthetic_returns, tmp_path):
+    rets = synthetic_returns(n=1900, crash_at=800)
+    rets.index = pd.bdate_range("2019-01-01", periods=len(rets), name="ts")
+    _write_prices(tmp_path / "test.duckdb", rets)
+    at = run_app()
+    assert not at.exception
+    radio = at.sidebar.radio[0]
+    assert radio.label == "Chart theme" and radio.options == ["Light", "Dark"] and radio.value == "Light"
+    charts = _today_box_charts(at)
+    assert len(charts) == 1
+    spec = json.loads(charts[0].proto.spec)
+    assert spec["config"]["background"] == app.CHART_THEMES["Light"]["background"]
+    frames = [pa.ipc.open_stream(d.data.data).read_all().to_pandas() for d in charts[0].proto.datasets]
+    line = next(f for f in frames if "close" in f)
+    assert len(line) == 250 and pd.to_datetime(line["date"]).max() == pd.Timestamp(DEFAULT_END)
+    top = " ".join(c.value for c in at.main.children[1].caption)
+    assert "last 250 trading days" in top and DEFAULT_END.isoformat() in top
+
+    at = radio.set_value("Dark").run()
+    assert not at.exception
+    spec = json.loads(_today_box_charts(at)[0].proto.spec)
+    assert spec["config"]["background"] == app.CHART_THEMES["Dark"]["background"]
