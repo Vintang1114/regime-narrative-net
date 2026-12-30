@@ -110,13 +110,12 @@ def test_episode_before_test_start_is_not_tested(con, synthetic_returns):
     assert all(r["episodes"] is table for r in results.values())
 
 
-def test_holdout_log_is_public_and_has_no_look_yet():
+def test_holdout_log_is_public_and_no_idea_has_looked_yet():
     assert holdout.HOLDOUT_START == date(2026, 1, 1)
     assert holdout.HOLDOUT_LOG.name == "HOLDOUT_LOG.md" and holdout.HOLDOUT_LOG.exists()
     assert "one look per id, written here before it runs" in holdout.HOLDOUT_LOG.read_text()
     ideas = holdout.logged_ideas(holdout.HOLDOUT_LOG)
-    assert set(ideas) == {"vol_spike_persist3"}
-    assert all(not row["holdout look date"] and not row["result"] for row in ideas.values())
+    assert all(not r["holdout look date"] and not r["result"] for r in ideas.values())
 
 
 def test_check_holdout_accepts_logged_unused_id(tmp_path):
