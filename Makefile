@@ -7,7 +7,7 @@ LIMIT  ?= 20
 LOOK   ?=
 WINDOW ?= 60
 
-.PHONY: help install key data news score score-gemini news-test baseline evaluate test app lint clean
+.PHONY: help install lock key data news score score-gemini news-test baseline evaluate test app lint clean
 
 help:  ## Show available commands
 	@grep -E "^[a-z-]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -19,6 +19,12 @@ install: $(PY)  ## Create .venv and install package + extras
 	$(PY) -m pip install --upgrade pip
 	$(PY) -m pip install -e ".[market,llm,dev]"
 	@test -f .env || cp .env.example .env
+
+lock:  ## Pin exact installed versions to requirements.txt (rerun after upgrades)
+	@printf '%s\n' "# Exact versions tested with $$($(PY) -c 'import platform; print("Python", platform.python_version())')." \
+		"# Regenerate with: make lock    Install with: pip install -r requirements.txt && pip install -e . --no-deps" \
+		> requirements.txt
+	$(PY) -m pip freeze --exclude-editable | sort -f >> requirements.txt
 
 key:  ## Save your Gemini API key in .env without showing it
 	@./scripts/set_key.sh
