@@ -178,6 +178,18 @@ def main(argv: Sequence[str] | None = None) -> None:
             log.info("inserted %d new articles", n)
     finally:
         con.close()
+    if args.cmd == "prices" and settings.notify:
+        notify_after_ingest(args.db, settings.universe)
+
+
+def notify_after_ingest(db_path: Path, universe: Sequence[str]) -> None:
+    """REGIME_NOTIFY=1 hook: Mac notification for newly-on warning models. Never fails the ingest."""
+    try:
+        from regime_net import notify
+
+        notify.run_safely(db_path, universe)
+    except Exception as e:  # noqa: BLE001
+        log.warning("notify skipped: %s", e)
 
 
 if __name__ == "__main__":

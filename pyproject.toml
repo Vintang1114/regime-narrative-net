@@ -34,6 +34,7 @@ regime-score = "regime_net.llm_scout:main"
 regime-news-test = "regime_net.narrative:main"
 regime-baseline = "regime_net.dmd:main"
 regime-evaluate = "regime_net.evaluate:main"
+regime-notify = "regime_net.notify:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/regime_net"]

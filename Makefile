@@ -5,11 +5,12 @@ START  ?= 2015-01-01
 NEWS_START ?= 2025-01-01
 LIMIT  ?= 20
 LOOK   ?=
+DRY    ?=
 WINDOW ?= 60
 PYTHON ?= python3.14
 DEST   ?= $(HOME)/Desktop/Regime Dashboard.command
 
-.PHONY: help install lock key data check-data news score score-gemini news-test baseline evaluate test app launcher mac-app lint leak-scan clean
+.PHONY: help install lock key data check-data news score score-gemini news-test baseline evaluate notify test app launcher mac-app lint leak-scan clean
 
 help:  ## Show available commands
 	@grep -E "^[a-z-]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -56,6 +57,9 @@ baseline:  ## Run the pure-math rolling DMD baseline and log a run
 
 evaluate:  ## Walk-forward eval of both targets, with 95% ranges
 	$(PY) -m regime_net.evaluate --window $(WINDOW)
+
+notify:  ## Mac notification if a warning model newly turned on today (DRY=1 just prints)
+	$(PY) -m regime_net.notify $(if $(DRY),--dry-run)
 
 test:  ## Run the offline test suite (no keys, no network, no real DB)
 	$(PY) -m pytest

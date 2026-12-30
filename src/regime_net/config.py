@@ -71,6 +71,7 @@ class Settings(BaseModel):
     gemini_model: str | None = None  # no default: must be pinned, see require_pinned_model
     claude_model: str = DEFAULT_CLAUDE_MODEL
     enable_devils_advocate: bool = False
+    notify: bool = False  # REGIME_NOTIFY=1: Mac notification after `regime-ingest prices` (regime_net.notify)
 
     gemini_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
@@ -111,6 +112,7 @@ class Settings(BaseModel):
             gemini_model=_env("GEMINI_MODEL") or None,
             claude_model=_env("CLAUDE_MODEL", DEFAULT_CLAUDE_MODEL),
             enable_devils_advocate=_env_bool("ENABLE_DEVILS_ADVOCATE"),
+            notify=_env_bool("REGIME_NOTIFY"),
             gemini_api_key=SecretStr(gemini_key) if gemini_key else None,
             anthropic_api_key=SecretStr(anthropic_key) if anthropic_key else None,
         )
