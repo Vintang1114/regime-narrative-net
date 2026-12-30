@@ -52,7 +52,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import rankdata
 
-from regime_net import db, dmd, labels, uncertainty
+from regime_net import db, dmd, holdout, labels, uncertainty
 from regime_net.config import Settings
 from regime_net.holdout import DEFAULT_END, check_holdout
 
@@ -586,6 +586,7 @@ def run_evaluation(
                 "model": name, "walk_forward": asdict(cfg), "label_spec": asdict(spec),
                 "label_fingerprint": spec.fingerprint(), "universe": list(returns.columns),
                 "aligned_scores": True, "end": end.isoformat(), "holdout_look": holdout_look,
+                "first_data_date": returns.index.min().date().isoformat(),
             }
             if name == PERSIST_MODEL:
                 config.update(base_model=PERSIST_BASE, persist_k=PERSIST_K)
@@ -660,7 +661,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                             dmd_window=args.window, dmd_delays=args.delays)
     con = db.connect(args.db)
     try:
-        returns = db.load_log_returns(con, settings.universe, start=settings.data_start)
+        returns = db.load_log_returns(con, settings.universe, start=holdout.look_start(con, args.holdout_look)
+                                      if args.holdout_look else settings.data_start)
         if returns.empty:
             raise SystemExit("No prices in DB. Run `make data` first.")
         results = run_evaluation(con, returns, cfg, end=args.end, holdout_look=args.holdout_look)

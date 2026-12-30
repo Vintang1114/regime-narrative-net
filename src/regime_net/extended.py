@@ -214,6 +214,7 @@ def run_extended(
                 "label_fingerprint": spec.fingerprint(), "universe": list(returns.columns),
                 "aligned_scores": True, "end": end.isoformat(),
                 "start": start.isoformat() if start else None,
+                "first_data_date": returns.index.min().date().isoformat(),
                 "first_return": {k: v.date().isoformat() if v is not None else None
                                  for k, v in first_return_dates(returns).items()},
             }
@@ -300,7 +301,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m regime_net.extended",
                                      description="Walk-forward evaluation from 2005 (idea extended-history).")
     parser.add_argument("--db", type=Path, default=settings.db_path)
-    parser.add_argument("--start", type=date.fromisoformat, default=EXTENDED_START)
+    parser.add_argument("--start", type=date.fromisoformat, default=holdout.data_start_for(IDEA_ID))
     parser.add_argument("--universe-rule", choices=UNIVERSE_RULES, default="available")
     args = parser.parse_args(argv)
     if args.start > EXTENDED_START:

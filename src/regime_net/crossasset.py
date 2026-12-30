@@ -38,7 +38,7 @@ import pandas as pd
 from regime_net import db, labels
 from regime_net.config import Settings
 from regime_net.evaluate import WalkForwardConfig, model_scores
-from regime_net.holdout import DEFAULT_END
+from regime_net.holdout import DEFAULT_END, data_start_for
 from regime_net.incremental import C, compare, incremental_walk_forward
 
 log = logging.getLogger(__name__)
@@ -121,12 +121,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     universe = tuple(dict.fromkeys((*settings.universe, spec.reference_symbol, *SYMBOLS)))
     con = db.connect(args.db)
     try:
-        returns = db.load_log_returns(con, universe, start=settings.data_start)
+        returns = db.load_log_returns(con, universe, start=data_start_for(IDEA_ID))
         if returns.empty:
             raise SystemExit("No prices in DB. Run `make data` first.")
         config = {"idea": IDEA_ID, "walk_forward": asdict(cfg), "label_spec": asdict(spec),
                   "label_fingerprint": spec.fingerprint(), "feature_sets": FEATURE_SETS, "C": C,
-                  "universe": list(returns.columns), "end": DEFAULT_END.isoformat()}
+                  "universe": list(returns.columns), "end": DEFAULT_END.isoformat(),
+                  "first_data_date": returns.index.min().date().isoformat()}
         run_id = db.start_run(con, RUN_KIND, config, test_start=cfg.test_start)
         try:
             res = run_crossasset(returns, cfg, spec)

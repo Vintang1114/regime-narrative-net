@@ -139,13 +139,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     spec = labels.FROZEN_SPEC
     con = db.connect(args.db)
     try:
-        returns = db.load_log_returns(con, settings.universe, start=settings.data_start)
+        returns = db.load_log_returns(con, settings.universe, start=holdout.data_start_for(IDEA_ID))
         if returns.empty:
             raise SystemExit("No prices in DB. Run `make data` first.")
         config = {"idea": IDEA_ID, "markets": list(MARKETS), "models": list(evaluate.MODELS),
                   "walk_forward": asdict(cfg), "label_spec": asdict(spec),
                   "label_fingerprint": spec.fingerprint(), "universe": list(returns.columns),
-                  "chance_shifts": evaluate.CHANCE_SHIFTS, "end": DEFAULT_END.isoformat()}
+                  "chance_shifts": evaluate.CHANCE_SHIFTS, "end": DEFAULT_END.isoformat(),
+                  "first_data_date": returns.index.min().date().isoformat()}
         run_id = db.start_run(con, RUN_KIND, config, test_start=cfg.test_start)
         try:
             results = run_markets(returns, MARKETS, cfg, spec)

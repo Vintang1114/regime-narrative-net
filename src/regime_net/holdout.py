@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 HOLDOUT_START = date(2026, 1, 1)
@@ -23,6 +23,8 @@ IDEA_COLUMNS = ("id", "date written", "rules", "holdout look date", "result")
 # Fixed in the "Reading rule" section of docs/HOLDOUT_LOG.md before any look; never varied.
 MIN_ONSETS = 5
 _RULE_LINE = re.compile(r"^- `([^`]+)`:\s*(.+)$")
+# The pinned start may fall on a market holiday or weekend; the first bar can be this much later.
+START_SLACK = timedelta(days=4)
 
 
 def _sections(path: Path):
@@ -93,6 +95,35 @@ def reading_rules(path: Path = HOLDOUT_LOG) -> dict[str, str]:
         else:
             current = None
     return {k: v for k, v in rules.items() if v}
+
+
+def data_start_for(idea_id: str, path: Path | None = None) -> date:
+    """The fixed first data day of ``idea_id``: its line ``- `id`: YYYY-MM-DD`` under ``## Data start``.
+
+    Raises ``ValueError`` if there is no such line, more than one, or it is not an ISO date.
+    """
+    path = path or HOLDOUT_LOG
+    values = []
+    if path.exists():
+        for heading, line in _sections(path):
+            m = _RULE_LINE.match(line)
+            in_section = heading.startswith("## ") and heading.lstrip("#").strip().lower() == "data start"
+            if in_section and m and m.group(1).strip() == idea_id:
+                values.append(m.group(2).strip())
+    if len(values) != 1:
+        raise ValueError(f"holdout idea {idea_id!r} needs exactly one data start in {path.name} "
+                         f"(a line under '## Data start'), found {len(values)}.")
+    return date.fromisoformat(values[0])
+
+
+def look_start(con, idea_id: str, path: Path | None = None) -> date:
+    """:func:`data_start_for` for a holdout look, refused if the DB's SPY prices begin after it."""
+    start = data_start_for(idea_id, path)
+    first = con.execute("SELECT min(ts) FROM prices WHERE symbol = 'SPY'").fetchone()[0]
+    if first is None or first.date() > start + START_SLACK:
+        raise ValueError(f"holdout look {idea_id!r} needs SPY prices from {start}, but the database "
+                         f"{'has none' if first is None else f'starts {first.date()}'}. Backfill first.")
+    return start
 
 
 def _exploratory(row: dict[str, str]) -> bool:

@@ -66,3 +66,19 @@ Written 2026-12-30, before any holdout look. It applies to every id above and to
 - `extended-history`: metric `auc_gain` of each DMD model (hankel_dmd_shift, dmd_recon_error) vs
   vol_spike_20d over 2005-2025 (paired block range, same days); success for a model if its range is
   above 0. Event claims (event recall, chance check) are inconclusive under 5 scored onsets.
+
+## Data start
+
+Written 2026-12-30, before any holdout look. The first day of data each id uses, fixed by the window
+its development run used (2015-01-01, the window before the 2005 download; extended-history was
+declared from 2005-01-01), not by comparing results. A look loads from this day whatever
+`DATA_START_DATE` says or the database holds, and is refused if the line is missing or SPY prices
+start more than 4 days after it (market holidays). Every new id needs a line before its look.
+
+- `vol_spike_persist3`: 2015-01-01
+- `incremental-dmd-over-vol`: 2015-01-01
+- `episode-speed`: 2015-01-01
+- `boosting-warning`: 2015-01-01
+- `multi-market`: 2015-01-01
+- `cross-asset`: 2015-01-01
+- `extended-history`: 2005-01-01
