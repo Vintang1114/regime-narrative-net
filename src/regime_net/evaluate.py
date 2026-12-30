@@ -21,6 +21,9 @@ Protocol (the same for every model):
 * **Vol regimes (exploratory).** :func:`regime_breakdown` splits the out-of-sample days into terciles
   of 20-day SPY realized vol, with cut points fixed from the pre-test days only, and compares AUCs per
   bucket. Not pre-registered: every bucket is shown and none should be traded on its own.
+* **Chance check.** :func:`chance_recall` asks whether event recall and daily precision beat chance:
+  each model's out-of-sample alert path is circularly shifted (alert count kept, onsets fixed) and the
+  real values are compared with the shifted ones. One-sided p-values, not adjusted across models.
 * Every model's walk-forward run is logged in the ``runs`` table, along with the label spec fingerprint.
 
 Models:
@@ -64,6 +67,10 @@ EPISODE_LOOKBACK = 20   # trading days before the onset (plus the onset day) tha
 
 REGIME_MIN_POSITIVES = 10   # buckets with fewer positive days get "too few events" and no AUC
 REGIME_PAIR = ("hankel_dmd_shift", "vol_spike_20d")   # paired AUC difference: first minus second
+CHANCE_SHIFTS = 2000
+CHANCE_MARGIN = 63   # shifts are drawn from [margin, n - margin] so no shift is close to zero
+CHANCE_NOTE = "one-sided, not adjusted across models; min p = 1/(n_shifts+1)"
+
 REGIME_LABEL = ("EXPLORATORY: not pre-registered; every bucket is shown; "
                 "do not build a strategy from one bucket.")
 
@@ -422,6 +429,93 @@ def format_regimes(table: pd.DataFrame, models: Sequence[str]) -> pd.DataFrame:
     return pd.DataFrame(out).T
 
 
+# --------------------------------------------------------------------------- chance check
+
+
+def circular_shifts(
+    alert: np.ndarray, n_shifts: int = CHANCE_SHIFTS, seed: int = uncertainty.SEED,
+    margin: int = CHANCE_MARGIN,
+) -> np.ndarray:
+    """``(n_shifts, n)`` copies of ``alert``, each rolled by an offset drawn uniformly from
+    ``[margin, n - margin]``. Rolling keeps the alert count and the length of every alert run."""
+    a = np.asarray(alert, dtype=bool)
+    n = a.size
+    if n - margin < margin:
+        raise ValueError(f"need at least {2 * margin} days for shifts of at least {margin}")
+    k = np.random.default_rng(seed).integers(margin, n - margin, size=n_shifts, endpoint=True)
+    return a[(np.arange(n)[None, :] - k[:, None]) % n]
+
+
+def chance_recall(
+    preds: dict[str, pd.DataFrame],
+    target: pd.Series,
+    onsets: pd.Series,
+    n_shifts: int = CHANCE_SHIFTS,
+    seed: int = uncertainty.SEED,
+    horizon: int = EPISODE_LOOKBACK,
+    end: date = DEFAULT_END,
+    margin: int = CHANCE_MARGIN,
+) -> pd.DataFrame:
+    """Are event recall and daily precision better than an alert path with the same timing pattern
+    placed at random? One row per model.
+
+    Only out-of-sample days up to ``end`` count. An onset counts (as in :func:`score_predictions`)
+    when its full ``horizon``-day window before it lies in those days; it is caught if any day in the
+    window alerted. The placebo circularly shifts the alert path (see :func:`circular_shifts`) while
+    the target and onsets stay put. ``p = (1 + #(placebo >= real)) / (n_shifts + 1)``.
+    """
+    last = pd.Timestamp(end)
+    rows = []
+    for name, p in preds.items():
+        p = p.loc[p.index <= last]
+        days = p.index
+        n = len(days)
+        a = p["alert"].to_numpy(dtype=bool)
+        yv = target.reindex(days).to_numpy(dtype=float)
+        known, y = ~np.isnan(yv), yv > 0.5
+
+        windows = []
+        idx = onsets.index
+        for pos in np.flatnonzero(onsets.to_numpy(dtype=bool)):
+            if pos < horizon:
+                continue
+            w = idx[pos - horizon: pos]
+            if w.isin(days).all():
+                windows.append(days.get_indexer(w))
+        win = np.array(windows, dtype=int).reshape(-1, horizon)
+
+        def stats(paths, win=win, known=known, y=y):
+            hit = paths[:, win].any(axis=-1) if win.size else np.zeros((len(paths), 0), dtype=bool)
+            recall = hit.mean(axis=1) if win.size else np.full(len(paths), np.nan)
+            on = paths & known
+            n_on = on.sum(axis=1)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                prec = np.where(n_on > 0, (on & y).sum(axis=1) / n_on, np.nan)
+            return recall, prec
+
+        real_r, real_p = (float(v[0]) for v in stats(a[None, :]))
+        shifted = circular_shifts(a, n_shifts, seed, margin) if n else np.zeros((0, 0), dtype=bool)
+        plac_r, plac_p = stats(shifted)
+
+        def pval(real, placebo):
+            if np.isnan(real):
+                return float("nan")
+            return float((1 + np.sum(placebo >= real - 1e-12)) / (len(placebo) + 1))
+
+        rows.append({
+            "model": name, "n_days": n, "alert_rate": float(a.mean()) if n else float("nan"),
+            "n_events": len(win),
+            "event_recall": real_r, "event_recall_placebo": float(np.nanmean(plac_r)) if win.size
+            else float("nan"), "event_recall_p": pval(real_r, plac_r),
+            "precision": real_p,
+            "precision_placebo": float(np.nanmean(plac_p)) if np.isfinite(plac_p).any() else float("nan"),
+            "precision_p": pval(real_p, plac_p),
+        })
+    out = pd.DataFrame(rows).set_index("model")
+    out.attrs.update(n_shifts=n_shifts, seed=seed, note=CHANCE_NOTE)
+    return out
+
+
 # --------------------------------------------------------------------------- orchestration
 
 
@@ -437,7 +531,8 @@ def run_evaluation(
 
     Only returns up to ``end`` are used; an ``end`` in the locked holdout needs ``holdout_look``.
     Each model's metrics also carry the shared :func:`episode_table` under ``"episodes"`` and the
-    exploratory :func:`regime_breakdown` under ``"regimes"`` (neither is logged).
+    exploratory :func:`regime_breakdown` under ``"regimes"`` and :func:`chance_recall` under
+    ``"chance"`` (none of them is logged).
     """
     check_holdout(end, holdout_look)
     returns = returns.loc[returns.index <= pd.Timestamp(end)]
@@ -479,9 +574,11 @@ def run_evaluation(
             results[name] = metrics
         episodes = episode_table(preds, lab["onset"])
         regimes = regime_breakdown(preds, lab["target"], labels.realized_vol(ref, cfg.vol_window), end=end)
+        chance = chance_recall(preds, lab["target"], lab["onset"], horizon=spec.horizon, end=end)
         for r in results.values():
             r["episodes"] = episodes
             r["regimes"] = regimes
+            r["chance"] = chance
     except Exception:
         for name, run_id in run_ids.items():
             if name not in results:
@@ -542,6 +639,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     print(f"\n{REGIME_LABEL}")
     print("Out-of-sample AUC by 20-day SPY realized vol tercile (cut points from training days only)")
     print(format_regimes(next(iter(results.values()))["regimes"], list(results)).to_string())
+    chance = next(iter(results.values()))["chance"]
+    print(f"\nBetter than chance? Alerts circularly shifted {chance.attrs['n_shifts']} times "
+          f"(p: {CHANCE_NOTE})")
+    print(chance.round(3).to_string())
 
     print("\nTarget 2: SPY volatility over the next 20 trading days (lower loss is better)")
     if not vol:
