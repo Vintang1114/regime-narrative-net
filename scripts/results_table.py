@@ -16,7 +16,18 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from regime_net import boosting, db, evaluate, incremental, labels
+from regime_net import (
+    boosting,
+    crossasset,
+    db,
+    evaluate,
+    extended,
+    incremental,
+    labels,
+    logged_runs,
+    markets,
+    spells,
+)
 from regime_net.config import Settings
 from regime_net.holdout import DEFAULT_END
 
@@ -58,6 +69,11 @@ def _caught(m: dict[str, Any]) -> str:
 
 
 def build_section(con) -> str:
+    """The whole section: the core results, then the latest logged run of each newer research kind."""
+    return core_section(con) + "\n\n" + logged_section(logged_runs.load(con))
+
+
+def core_section(con) -> str:
     models = {name: latest_run(con, "walk_forward", "model", name) for name in evaluate.REPORTED}
     boost = latest_run(con, boosting.RUN_KIND, "idea", boosting.IDEA_ID)
     inc = latest_run(con, "incremental_auc", "idea", incremental.IDEA_ID)
@@ -109,6 +125,63 @@ def build_section(con) -> str:
         "**News and narrative: no results yet.** They stay locked until the planned look in the "
         "[test plan](docs/TEST_PLAN.md).",
     ]
+    return "\n".join(out)
+
+
+def _logged_lines(kind: str, m: dict[str, Any]) -> list[str]:
+    """Sentences for one logged run, nulls and worse results worded the same way as gains."""
+    lr = logged_runs
+    if kind == crossasset.RUN_KIND:
+        against = "the volatility spike alone"
+        gain = lr.gain_sentence("Adding the cross-asset features", m, "auc_diff", against)
+        return [gain + f" AUC {lr._ranged(m, 'auc_A')} without, {lr._ranged(m, 'auc_B')} with; "
+                f"{lr._num(m.get('n_days'), ',d')} days scored."]
+    if kind == markets.RUN_KIND:
+        lines = [lr.market_sentence(market, res) for market, res in m.get("markets", {}).items()]
+        if not lines:
+            return ["No market was scored."]
+        k = sum(len([x for x in res.get("models", {}) if x != markets.BASE_MODEL])
+                for res in m.get("markets", {}).values())
+        return lines + [f"These are {k} comparisons, each with an uncorrected 95% range, so a single "
+                        "success among them is weak evidence."]
+    if kind == extended.KIND:
+        out = []
+        for model, res in m.items():
+            name = lr.NAMES.get(model, model)
+            if model in extended.DMD_MODELS:
+                out.append(lr.gain_sentence(f"{name}, on the longer history,", res, "auc_gain",
+                                            "the volatility spike"))
+            elif model == extended.BASE_MODEL:
+                out.append(f"{name}, on the longer history: AUC {lr._ranged(res, 'auc')}, "
+                           f"{lr._num(res.get('n_events'), 'd')} shifts scored.")
+        return out or ["No model was scored."]
+    if kind == boosting.RUN_KIND:
+        return [lr.gain_sentence("Gradient boosting", m, "auc_gain", "the volatility spike")]
+    if kind == spells.KIND:
+        return [*(lr.spell_sentence(lr.NAMES.get(model, model), res)
+                  for model, res in m.get("summary", {}).items()),
+                "Descriptive only: no ranges and no verdict were logged for this diagnostic."]
+    raise ValueError(kind)
+
+
+def logged_section(runs: dict[str, dict[str, Any] | None]) -> str:
+    """The latest logged run of each kind in :data:`logged_runs.SECTIONS`, or "not run"."""
+    out = [
+        "**Newer research.** The latest logged run of each, data to "
+        f"{DEFAULT_END} only, with the label it was logged under. Ranges are 95%.",
+    ]
+    for kind, idea, heading in logged_runs.SECTIONS:
+        if kind == "boosting":  # already in the table above, under its stricter run filter
+            continue
+        run = runs.get(kind)
+        out.append("")
+        if run is None:
+            out.append(f"- *{heading}* not run.")
+            continue
+        label = logged_runs.label_text(run, idea)
+        label += "" if label.endswith((".", "?", "!")) else "."
+        out.append(f"- *{heading}* {label} Run {run['started_at']:%d %b %Y}, data to {run['config']['end']}.")
+        out += [f"  {line}" for line in _logged_lines(kind, run["metrics"])]
     return "\n".join(out)
 
 

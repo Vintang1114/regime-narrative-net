@@ -107,9 +107,23 @@ def spell_sentence(name: str, m: dict[str, Any]) -> str:
     if not m.get("n_spells"):
         return f"{name} never raised an alert out of sample."
     share = "an unknown share" if m.get("share_followed") is None else f"{m['share_followed']:.0%}"
-    return (f"{name} raised {m['n_spells']} alert spells (median {_num(m.get('median_spell_days'), 'g')} "
-            f"days), {share} of those judged were followed by a shift, and of {m.get('n_caught', 0)} caught "
-            f"shifts {m.get('n_new', 0)} had a new alert and {m.get('n_running', 0)} an alert already on.")
+    def count(key: str) -> int:
+        return int(m.get(key) or 0)
+
+    return (f"{name} raised {count('n_spells')} alert spells (median {_num(m.get('median_spell_days'), 'g')} "
+            f"days), {share} of those judged were followed by a shift, and of {count('n_caught')} caught "
+            f"shifts {count('n_new')} had a new alert and {count('n_running')} an alert already on.")
+
+
+def market_sentence(market: str, res: dict[str, Any]) -> str:
+    """One sentence for one market's AUC gains over its own volatility spike."""
+    n = res.get("n_onsets", 0)
+    found = [f"{NAMES.get(model, model)} {_num(scores.get('auc_gain'), '+.3f')} "
+             f"({res.get('verdict_auc_gain', {}).get(model, 'inconclusive')})"
+             for model, scores in res.get("models", {}).items() if model != markets.BASE_MODEL]
+    few = f", too few to judge shifts caught (under {holdout.MIN_ONSETS})"
+    return (f"On {market} ({n} shifts scored{few if n < holdout.MIN_ONSETS else ''}), the AUC gain "
+            f"over its own volatility spike was: {'; '.join(found) or 'not scored'}.")
 
 
 def label_text(run: dict[str, Any], idea: str | None) -> str:
@@ -141,20 +155,15 @@ def _crossasset(m: dict[str, Any]) -> None:
 def _markets(m: dict[str, Any]) -> None:
     rows = {}
     for market, res in m.get("markets", {}).items():
-        n = res.get("n_onsets", 0)
-        found = []
         for model, scores in res.get("models", {}).items():
             if model == markets.BASE_MODEL:
                 continue
-            verdict = res.get("verdict_auc_gain", {}).get(model, "inconclusive")
-            found.append(f"{NAMES.get(model, model)} {_num(scores.get('auc_gain'), '+.3f')} ({verdict})")
             rows[f"{market}: {NAMES.get(model, model)}"] = {
                 "AUC": _ranged(scores, "auc"), "AUC gain": _ranged(scores, "auc_gain", "+.3f"),
-                "Shifts scored": n, "Verdict": verdict,
+                "Shifts scored": res.get("n_onsets", 0),
+                "Verdict": res.get("verdict_auc_gain", {}).get(model, "inconclusive"),
             }
-        few = f", too few to judge shifts caught (under {holdout.MIN_ONSETS})"
-        st.markdown(f"On {market} ({n} shifts scored{few if n < holdout.MIN_ONSETS else ''}), the AUC gain "
-                    f"over its own volatility spike was: {'; '.join(found) or 'not scored'}.")
+        st.markdown(market_sentence(market, res))
     if rows:
         _table(rows, "Market and model")
 

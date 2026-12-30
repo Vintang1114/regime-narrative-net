@@ -37,6 +37,32 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `vol_spike_20d` | 100% / 52% (p<0.001) | 14.3% / 6.4% (p<0.001) |
 
 **News and narrative: no results yet.** They stay locked until the planned look in the [test plan](docs/TEST_PLAN.md).
+
+**Newer research.** The latest logged run of each, data to 2025-12-31 only, with the label it was logged under. Ranges are 95%.
+
+- *Do cross-asset features add warning value?* Exploratory, pre-declared in `docs/HOLDOUT_LOG.md` (idea `cross-asset`). Run 30 Dec 2026, data to 2025-12-31.
+  Adding the cross-asset features changed out-of-sample AUC against the volatility spike alone by −0.245 (95% range −0.401 to −0.065): the whole range is below zero, so it ranked warnings worse. AUC 0.698 (0.543 to 0.831) without, 0.453 (0.320 to 0.596) with; 1,772 days scored.
+
+- *Do the warning models work on other markets?* Exploratory, pre-declared in `docs/HOLDOUT_LOG.md` (idea `multi-market`). Run 30 Dec 2026, data to 2025-12-31.
+  On EEM (12 shifts scored), the AUC gain over its own volatility spike was: DMD fit error +0.109 (inconclusive); DMD shift score +0.039 (inconclusive).
+  On GLD (8 shifts scored), the AUC gain over its own volatility spike was: DMD fit error −0.035 (inconclusive); DMD shift score +0.105 (inconclusive).
+  On HYG (2 shifts scored, too few to judge shifts caught (under 5)), the AUC gain over its own volatility spike was: DMD fit error −0.629 (wrong direction); DMD shift score −0.248 (wrong direction).
+  On IWM (11 shifts scored), the AUC gain over its own volatility spike was: DMD fit error +0.199 (success); DMD shift score −0.069 (inconclusive).
+  On QQQ (10 shifts scored), the AUC gain over its own volatility spike was: DMD fit error +0.035 (inconclusive); DMD shift score −0.129 (inconclusive).
+  On TLT (8 shifts scored), the AUC gain over its own volatility spike was: DMD fit error +0.037 (inconclusive); DMD shift score +0.047 (inconclusive).
+  These are 12 comparisons, each with an uncorrected 95% range, so a single success among them is weak evidence.
+
+- *Does a longer history (from 2005) change the answer?* Exploratory, pre-declared in `docs/HOLDOUT_LOG.md` (idea `extended-history`). Run 30 Dec 2026, data to 2025-12-31.
+  Volatility spike, on the longer history: AUC 0.765 (0.679 to 0.846), 11 shifts scored.
+  DMD shift score, on the longer history, changed out-of-sample AUC against the volatility spike by −0.081 (95% range −0.213 to +0.057): there is no clear evidence of a difference.
+  DMD fit error, on the longer history, changed out-of-sample AUC against the volatility spike by −0.343 (95% range −0.540 to −0.130): the whole range is below zero, so it ranked warnings worse.
+
+- *Are the alerts fresh warnings, or alerts that stay on?* EXPLORATORY: descriptive only; no threshold or label change follows from it. Run 30 Dec 2026, data to 2025-12-31.
+  DMD fit error raised 28 alert spells (median 3 days), 11% of those judged were followed by a shift, and of 2 caught shifts 0 had a new alert and 2 an alert already on.
+  DMD shift score raised 80 alert spells (median 2 days), 10% of those judged were followed by a shift, and of 4 caught shifts 3 had a new alert and 1 an alert already on.
+  Volatility spike raised 32 alert spells (median 15.5 days), 22% of those judged were followed by a shift, and of 6 caught shifts 3 had a new alert and 3 an alert already on.
+  Volatility spike, 3 days in a row raised 26 alert spells (median 17 days), 27% of those judged were followed by a shift, and of 6 caught shifts 3 had a new alert and 3 an alert already on.
+  Descriptive only: no ranges and no verdict were logged for this diagnostic.
 <!-- results:end -->
 
 **Why volatility alone scores 0.791 in the table but 0.698 in the DMD and cross-asset comparisons.**
