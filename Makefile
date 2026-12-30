@@ -6,7 +6,7 @@ NEWS_START ?= 2026-04-01
 LIMIT  ?= 20
 WINDOW ?= 60
 
-.PHONY: help install data news score baseline evaluate test app lint clean
+.PHONY: help install key data news score baseline evaluate test app lint clean
 
 help:  ## Show available commands
 	@grep -E "^[a-z]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -18,6 +18,9 @@ install: $(PY)  ## Create .venv and install package + extras
 	$(PY) -m pip install --upgrade pip
 	$(PY) -m pip install -e ".[market,llm,dev]"
 	@test -f .env || cp .env.example .env
+
+key:  ## Save your Gemini API key in .env without showing it
+	@./scripts/set_key.sh
 
 data:  ## Download daily prices for the universe into DuckDB
 	$(PY) -m regime_net.ingest prices --yfinance --start $(START)
