@@ -559,14 +559,47 @@ def test_today_summary_counts_alerts_on_latest_date():
     s = app.today_summary(pd.Timestamp("2024-01-03"), preds, date(2024, 1, 8))
     assert list(s["status"]) == list(evaluate.REPORTED)
     assert s["n_warning"] == 2 and s["days_behind"] == 5
+    assert s["spells"]["vol_spike_20d"]["days"] == 3 and s["spells"]["dmd_recon_error"]["on"] is False
     assert app.today_line(s) == "2 of 4 models warning."
     assert app.behind_words(5) == "Data is 5 days behind today."
     assert app.behind_words(0).endswith("up to date.")
     stale = {**preds, "dmd_recon_error": off.iloc[:2]}       # no score on the latest date
     s = app.today_summary(pd.Timestamp("2024-01-03"), stale, date(2024, 1, 3))
-    assert s["status"]["dmd_recon_error"] is None
+    assert s["status"]["dmd_recon_error"] is None and s["spells"]["dmd_recon_error"] is None
     assert app.today_line(s) == "2 of 3 scored models warning (1 not scored for this date)."
     assert app.today_line(app.today_summary(None, preds, date(2024, 1, 3))).startswith("No model")
+
+
+def _alerts(*values):
+    return pd.Series(values, index=pd.bdate_range("2024-01-01", periods=len(values)), dtype=object)
+
+
+def test_alert_spell_start_and_count():
+    sp = app.alert_spell(_alerts(False, True, True, False, True, True, True))
+    assert sp == {"on": True, "days": 3, "since": pd.Timestamp("2024-01-05"), "from_start": False,
+                  "after_gap": False, "ever_alerted": True}
+    assert app.spell_words(sp) == "On alert for 3 trading days, since 05 Jan 2024."
+    one = app.alert_spell(_alerts(True, True, False))           # a one-day calm spell
+    assert (one["on"], one["days"], one["since"]) == (False, 1, pd.Timestamp("2024-01-03"))
+    assert app.spell_words(one) == "Calm for 1 trading day, since 03 Jan 2024."
+    day = app.alert_spell(_alerts(False, False, True))          # a one-day alert spell
+    assert (day["on"], day["days"], day["since"]) == (True, 1, pd.Timestamp("2024-01-03"))
+
+
+def test_alert_spell_all_calm_and_nan_days():
+    calm = app.alert_spell(_alerts(False, False, False, False))
+    assert (calm["on"], calm["days"], calm["since"]) == (False, 4, pd.Timestamp("2024-01-01"))
+    assert calm["from_start"] and not calm["ever_alerted"]
+    assert app.spell_words(calm) == ("Calm for at least 4 trading days, since 01 Jan 2024. "
+                                     "It has not alerted in the scored history shown here.")
+    gap = app.alert_spell(_alerts(True, True, np.nan, True, True))   # a NaN day ends the spell
+    assert (gap["on"], gap["days"], gap["since"], gap["after_gap"]) == (True, 2, pd.Timestamp("2024-01-04"),
+                                                                        True)
+    assert app.spell_words(gap).endswith("(no score the day before).")
+    assert app.alert_spell(_alerts(True, np.nan)) is None
+    assert app.alert_spell(_alerts()) is None and app.spell_words(None) == ""
+    bools = pd.Series([True, False, False], index=pd.bdate_range("2024-01-01", periods=3))
+    assert app.alert_spell(bools)["days"] == 2
 
 
 def test_app_shows_today_summary_above_tabs(run_app, synthetic_returns, tmp_path):
@@ -583,6 +616,8 @@ def test_app_shows_today_summary_above_tabs(run_app, synthetic_returns, tmp_path
     assert all(m.value in {"Alert", "No alert"} for m in top.metric)
     n = sum(m.value == "Alert" for m in top.metric)
     assert f"{n} of 4 models warning." in texts
+    spells = [c.value for c in top.caption if "trading day" in c.value and "since" in c.value]
+    assert len(spells) == 4 and all(c.startswith(("On alert for ", "Calm for ")) for c in spells)
 
 
 # --------------------------------------------------------------------------- Research findings

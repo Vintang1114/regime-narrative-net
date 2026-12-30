@@ -270,6 +270,13 @@ The [results](#results-so-far) section is rebuilt from the logged runs: run `mak
 `make incremental` and `python -m regime_net.boosting` (needs `pip install -e ".[ml]"`), then
 `python scripts/results_table.py`, all with the `.venv` Python.
 
+**Dashboard:** the Today box shows each warning model's latest alert and how long it has held, e.g.
+"On alert for 3 trading days, since 02 Jan 2025" or "Calm for 40 trading days, since …", counted over
+the recent scored days the box already loads (a day without a score ends a spell). The Research findings
+tab says how many logged ideas and ok runs (data up to 2025 only) the shown results sit among; the
+ranges and p-values are not adjusted for that many tries. It counts only the public modules' own run
+kinds and idea ids, so other rows in a shared `runs` table are never counted or named.
+
 **Open with one click (Mac).** `make launcher` puts a `Regime Dashboard.command` file on your Desktop.
 Double-click it to start the dashboard and open it in your browser; close its Terminal window to stop it.
 Use `make launcher DEST="$HOME/Applications/Regime Dashboard.command"` to put it somewhere else.

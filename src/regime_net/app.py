@@ -319,20 +319,58 @@ def persist_preds(ref: pd.Series, preds: dict[str, pd.DataFrame],
         return base.iloc[:0]
 
 
+def alert_spell(alert: pd.Series) -> dict[str, Any] | None:
+    """The run of consecutive scored trading days with the same alert state, ending at the last row.
+
+    ``alert`` is one model's daily alert (True, False or NaN for a day without a score), one row per
+    trading day. A NaN day ends a spell: the spell starts on the first day after it (``after_gap``).
+    ``from_start`` marks a spell that starts on the first row, so it may have begun earlier;
+    ``ever_alerted`` is whether any row of ``alert`` was on. None if the last row is NaN or empty.
+    """
+    if not len(alert) or pd.isna(alert.iloc[-1]):
+        return None
+    state = alert.astype(object).where(alert.notna())
+    on = bool(state.iloc[-1])
+    same = state.eq(on) & state.notna()
+    breaks = np.flatnonzero(~same.to_numpy())
+    start = int(breaks[-1]) + 1 if len(breaks) else 0
+    return {"on": on, "days": len(alert) - start, "since": alert.index[start], "from_start": start == 0,
+            "after_gap": start > 0 and pd.isna(alert.iloc[start - 1]),
+            "ever_alerted": bool(state.eq(True).any())}
+
+
+def spell_words(sp: dict[str, Any] | None) -> str:
+    """e.g. ``On alert for 3 trading days, since 02 Jan 2024.``"""
+    if sp is None:
+        return ""
+    n = sp["days"]
+    at_least = "at least " if sp["from_start"] else ""
+    line = (f"{'On alert' if sp['on'] else 'Calm'} for {at_least}{n} trading day{'s' if n != 1 else ''}, "
+            f"since {sp['since']:%d %b %Y}")
+    if not sp["ever_alerted"]:
+        return line + ". It has not alerted in the scored history shown here."
+    if sp["after_gap"]:
+        return line + " (no score the day before)."
+    return line + "."
+
+
 def today_summary(last_price: Any, preds: dict[str, pd.DataFrame], today: date) -> dict[str, Any]:
-    """Each reported model's alert on the latest price date, and how far behind ``today`` that is.
+    """Each reported model's alert on the latest price date, its current spell (:func:`alert_spell`) and
+    how far behind ``today`` that is.
 
     A model has ``None`` when it has no score for that exact date.
     """
     as_of = None if last_price is None or pd.isna(last_price) else pd.Timestamp(last_price).normalize()
     status: dict[str, bool | None] = {}
+    spells: dict[str, dict[str, Any] | None] = {}
     for name in evaluate.REPORTED:
         p = preds.get(name)
         ok = as_of is not None and p is not None and len(p) and p.index[-1] == as_of
         status[name] = bool(p["alert"].iloc[-1]) if ok else None
+        spells[name] = alert_spell(p["alert"]) if ok else None
     scored = [v for v in status.values() if v is not None]
-    return {"as_of": as_of, "status": status, "n_warning": sum(scored), "n_scored": len(scored),
-            "days_behind": None if as_of is None else (today - as_of.date()).days}
+    return {"as_of": as_of, "status": status, "spells": spells, "n_warning": sum(scored),
+            "n_scored": len(scored), "days_behind": None if as_of is None else (today - as_of.date()).days}
 
 
 def today_line(s: dict[str, Any]) -> str:
@@ -386,6 +424,8 @@ def show_today(s: dict[str, Any], chart: alt.TopLevelMixin | None = None) -> Non
         for col, (name, alert) in zip(cols, s["status"].items(), strict=True):
             value = "No score" if alert is None else ("Alert" if alert else "No alert")
             col.metric(REPORTED_NAMES[name], value)
+            if words := spell_words(s.get("spells", {}).get(name)):
+                col.caption(words)
         st.markdown(f"**{today_line(s)}** Research signals only, not trading advice.")
         if chart is not None:
             show_chart(chart)
@@ -494,11 +534,11 @@ def persistence_table(m: dict[str, dict[str, Any]], chance: pd.DataFrame | None 
     } for n, x in m.items()}).T.rename_axis("Model")
 
 
-def load_logged_runs(db_path: str) -> dict[str, Any]:
-    """The latest logged run of each research kind; reads the ``runs`` table only."""
+def load_logged_runs(db_path: str) -> tuple[dict[str, Any], dict[str, int]]:
+    """The latest logged run of each research kind and the public tries count; reads ``runs`` only."""
     con = db.connect(db_path, read_only=True)
     try:
-        return logged_runs.load(con)
+        return logged_runs.load(con), logged_runs.tries(con)
     finally:
         con.close()
 
@@ -1416,7 +1456,7 @@ def main() -> None:
                                         settings.eval_start, data_start=settings.data_start))
             show_calibration(load_calibration(str(path), path.stat().st_mtime, settings.universe,
                                               settings.eval_start, data_start=settings.data_start))
-            logged_runs.show(load_logged_runs(str(path)))
+            logged_runs.show(*load_logged_runs(str(path)))
         except duckdb.IOException as exc:
             if db_is_busy(exc):
                 show_db_busy("retry_findings")

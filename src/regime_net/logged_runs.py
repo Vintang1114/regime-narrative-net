@@ -13,7 +13,19 @@ import duckdb
 import pandas as pd
 import streamlit as st
 
-from regime_net import boosting, crossasset, db, evaluate, extended, holdout, markets, spells
+from regime_net import (
+    boosting,
+    crossasset,
+    db,
+    episodes,
+    evaluate,
+    extended,
+    holdout,
+    incremental,
+    markets,
+    rankaddon,
+    spells,
+)
 
 # (run kind, also the make target; holdout-log idea id; heading). Spells has no idea id.
 SECTIONS: tuple[tuple[str, str | None, str], ...] = (
@@ -66,6 +78,41 @@ def load(con: duckdb.DuckDBPyConnection) -> dict[str, dict[str, Any] | None]:
             run["metrics"] = models
         out[kind] = run
     return out
+
+
+# The tries count reads only these allow-lists, built from the public modules' own run kinds and idea ids,
+# so rows another tool writes to a shared ``runs`` table are never counted or named. News-test kinds are
+# left out: the dashboard shows their progress only.
+PUBLIC_KINDS: tuple[str, ...] = (crossasset.RUN_KIND, markets.RUN_KIND, extended.KIND, boosting.RUN_KIND,
+                                 rankaddon.RUN_KIND, spells.KIND)
+PUBLIC_IDEAS: tuple[str, ...] = (crossasset.IDEA_ID, markets.IDEA_ID, extended.IDEA_ID, boosting.IDEA_ID,
+                                 rankaddon.IDEA_ID, episodes.IDEA_ID, incremental.IDEA_ID)
+IDEA = "json_extract_string(config_json, '$.idea')"
+TRIES = f"""
+    SELECT kind, {IDEA} AS idea FROM runs
+    WHERE {ENDED} AND (kind IN ({", ".join("?" * len(PUBLIC_KINDS))})
+                       OR {IDEA} IN ({", ".join("?" * len(PUBLIC_IDEAS))}))
+"""
+
+
+def tries(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
+    """How many public ideas and ok runs are logged, with data up to :data:`holdout.DEFAULT_END` only.
+
+    ``ideas`` counts distinct idea ids in the run configs; ``runs`` counts the ok runs of a public kind or
+    idea. Rows of any other kind or idea are filtered out in SQL and again here.
+    """
+    rows = con.execute(TRIES, [holdout.DEFAULT_END.isoformat(), *PUBLIC_KINDS, *PUBLIC_IDEAS]).fetchall()
+    kept = [(kind, idea) for kind, idea in rows if kind in PUBLIC_KINDS or idea in PUBLIC_IDEAS]
+    return {"ideas": len({idea for _, idea in kept if idea in PUBLIC_IDEAS}), "runs": len(kept)}
+
+
+def tries_line(t: dict[str, int]) -> str:
+    """One sentence on how many tries the shown ranges and p-values sit among."""
+    def n(k: int, word: str) -> str:
+        return f"{k} {word}{'' if k == 1 else 's'}"
+
+    return (f"So far {n(t['ideas'], 'logged idea')} and {n(t['runs'], 'run')} (a lower bound; ranges and "
+            "p-values shown are not adjusted for this many tries).")
 
 
 # --------------------------------------------------------------------------- words
@@ -226,10 +273,12 @@ SHOW = {crossasset.RUN_KIND: _crossasset, markets.RUN_KIND: _markets, extended.K
         boosting.RUN_KIND: _boosting, spells.KIND: _spells}
 
 
-def show(runs: dict[str, dict[str, Any] | None]) -> None:
-    """One section per kind: the logged numbers, or how to run it."""
+def show(runs: dict[str, dict[str, Any] | None], counts: dict[str, int] | None = None) -> None:
+    """One section per kind: the logged numbers, or how to run it. ``counts`` is :func:`tries`."""
     st.caption(f"Latest logged runs, read from the database; days up to {holdout.DEFAULT_END.isoformat()} "
                "only. Brackets show 95% ranges.")
+    if counts is not None:
+        st.markdown(tries_line(counts))
     for kind, idea, heading in SECTIONS:
         st.subheader(heading)
         run = runs.get(kind)

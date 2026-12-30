@@ -142,3 +142,37 @@ def test_health_tab_backup_row(run_app, path, monkeypatch, warning, line):
     else:
         assert line in shown
     assert seen[0][0] == path
+
+
+# --------------------------------------------------------------------------- tries count (idea 81)
+
+
+def test_tries_count_public_ideas_and_ok_runs_only(path):
+    con = db.connect(path)
+    _log(con, "crossasset", {}, idea="cross-asset")
+    _log(con, "crossasset", {}, idea="cross-asset")
+    _log(con, "boosting", {}, idea="boosting-warning")
+    _log(con, "incremental_auc", {}, idea="incremental-dmd-over-vol")   # counted by its public idea id
+    _log(con, "spells", {})                                              # public kind, no idea id
+    _log(con, "boosting", {}, status="failed", idea="boosting-warning")  # not ok
+    _log(con, "crossasset", {}, end=DEFAULT_END + timedelta(days=1), idea="cross-asset")   # past the cut
+    _log(con, "example_private", {}, idea="example_private")             # foreign kind and idea
+    _log(con, "boosting", {}, idea="example_private")                    # foreign idea on a public kind
+    _log(con, "walk_forward", {}, model="vol_spike_20d")                 # not on the allow-lists
+    assert logged_runs.tries(con) == {"ideas": 3, "runs": 6}
+    con.close()
+    assert logged_runs.tries_line({"ideas": 1, "runs": 2}) == (
+        "So far 1 logged idea and 2 runs (a lower bound; ranges and p-values shown are not adjusted for "
+        "this many tries).")
+
+
+def test_tries_line_on_the_tab_never_names_a_foreign_kind(run_app, path):
+    con = db.connect(path)
+    _log_all(con)
+    _log(con, "markets", {"markets": {}}, idea="multi-market")
+    _log(con, "example_private", {"note": "example_private"}, idea="example_private")
+    con.close()
+    tab = _findings(run_app())
+    text = _text(tab) + _text(tab, "caption")
+    assert "So far 1 logged idea and 7 runs (a lower bound" in text
+    assert "example_private" not in text
