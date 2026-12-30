@@ -83,6 +83,7 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `notify.py` | Opt-in Mac notification when a warning model turns on | ✅ |
 | `macapp.py` | Native Mac window for the dashboard | ✅ |
 | `launchagent.py` | Opt-in weekday price refresh on a Mac | ✅ |
+| `quality.py` | Data-quality guard on refresh: flags suspect days, skips alerts and hooks for them | ✅ |
 
 ## Leak-free methodology
 
