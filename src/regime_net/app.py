@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
+import importlib.util
 import logging
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -15,10 +16,13 @@ from typing import Any
 
 import altair as alt
 import duckdb
+import numpy as np
 import pandas as pd
 import streamlit as st
 
 from regime_net import (
+    boosting,
+    crossasset,
     db,
     evaluate,
     freshness,
@@ -26,12 +30,13 @@ from regime_net import (
     incremental,
     labels,
     launchagent,
+    markets,
     narrative,
     uncertainty,
     volatility,
 )
 from regime_net.config import DEFAULT_DATA_START, Settings
-from regime_net.holdout import DEFAULT_END
+from regime_net.holdout import DEFAULT_END, MIN_ONSETS
 from regime_net.test_plan import PLAN, TestPlan
 
 MODEL_NAMES = {
@@ -513,6 +518,154 @@ def show_findings(f: dict[str, Any] | None) -> None:
         st.caption(CHANCE_CAPTION)
 
 
+CALIBRATION_BINS = 10
+CALIBRATION_NAMES = {
+    "incremental_A": "Volatility only (A)",
+    "incremental_B": "Volatility + DMD (B)",
+    "crossasset_B": "Volatility + cross-asset (B)",
+    boosting.MODEL: "Boosting",
+}
+
+
+def _sklearn_available() -> bool:
+    return importlib.util.find_spec("sklearn") is not None
+
+
+def calibration_preds(
+    returns: pd.DataFrame, cfg: evaluate.WalkForwardConfig, spec: labels.LabelSpec = labels.FROZEN_SPEC,
+    end: date = DEFAULT_END,
+) -> tuple[dict[str, pd.DataFrame], dict[str, str]]:
+    """Out-of-sample predicted onset probabilities ``p`` and outcomes ``y`` of each probability model,
+    on days up to ``end`` only, and a reason for each model that was skipped.
+
+    The same walk-forwards as :mod:`incremental`, :mod:`crossasset` and :mod:`boosting`, with the DMD
+    scores computed once. A model whose inputs are missing is skipped, never an error.
+    """
+    returns = returns.loc[returns.index <= pd.Timestamp(min(end, DEFAULT_END))]
+    out: dict[str, pd.DataFrame] = {}
+    skipped: dict[str, str] = {}
+    ref = spec.reference_symbol
+    if returns.empty or ref not in returns:
+        return out, {"all": f"no {ref} prices up to {end.isoformat()}"}
+    lab = labels.build_labels(returns[ref], spec)
+    scores = evaluate.model_scores(returns, cfg, ref)
+    wf = (lab["target"], spec.horizon, cfg.min_train, cfg.step, cfg.test_start)
+
+    def keep(p: pd.Series, y: pd.Series) -> pd.DataFrame:
+        return pd.DataFrame({"p": p.astype(float), "y": y.astype(float)}).dropna()
+
+    inc = pd.DataFrame({k: scores[k] for k in incremental.FEATURE_SETS["B"]})
+    preds, _ = incremental.incremental_walk_forward(inc, *wf)
+    for name in ("A", "B"):
+        out[f"incremental_{name}"] = keep(preds[f"p_{name}"], preds["y"])
+
+    vol = scores[evaluate.PERSIST_BASE].rename(evaluate.PERSIST_BASE)
+    try:
+        cross = crossasset.cross_asset_features(returns, ref).reindex(vol.index)
+    except ValueError as exc:
+        skipped["crossasset_B"] = str(exc)
+    else:
+        feats = pd.concat([vol, cross], axis=1)[list(crossasset.FEATURE_SETS["B"])]
+        feats = feats.replace([np.inf, -np.inf], np.nan).dropna()
+        preds, _ = incremental.incremental_walk_forward(feats, *wf, feature_sets=crossasset.FEATURE_SETS)
+        out["crossasset_B"] = keep(preds["p_B"], preds["y"])
+
+    if not _sklearn_available():
+        skipped[boosting.MODEL] = "scikit-learn is not installed (pip install -e '.[ml]')"
+        return out, skipped
+    try:
+        prices = boosting.price_features(returns, ref)
+    except ValueError as exc:
+        skipped[boosting.MODEL] = str(exc)
+        return out, skipped
+    feats = pd.DataFrame({k: scores[k] for k in boosting.SCORE_FEATURES})
+    feats = pd.concat([feats, prices.reindex(feats.index)], axis=1)[list(boosting.FEATURES)]
+    feats = feats.replace([np.inf, -np.inf], np.nan).dropna()
+    preds, _ = boosting.boosting_walk_forward(feats, *wf)
+    out[boosting.MODEL] = keep(preds["score"], preds["y"])
+    return out, skipped
+
+
+def reliability(p: pd.Series, y: pd.Series, bins: int = CALIBRATION_BINS) -> pd.DataFrame:
+    """Equal-width probability bins on [0, 1]: mean predicted probability, realized onset rate and
+    day count per non-empty bin."""
+    p, y = np.asarray(p, dtype=float), np.asarray(y, dtype=float) > 0.5
+    k = np.clip((p * bins).astype(int), 0, bins - 1)
+    rows = [{"bin": f"{b / bins:.1f}–{(b + 1) / bins:.1f}", "predicted": float(p[k == b].mean()),
+             "realized": float(y[k == b].mean()), "days": int((k == b).sum())}
+            for b in range(bins) if (k == b).any()]
+    return pd.DataFrame(rows, columns=["bin", "predicted", "realized", "days"])
+
+
+def brier(p: pd.Series, y: pd.Series) -> float:
+    p, y = np.asarray(p, dtype=float), np.asarray(y, dtype=float) > 0.5
+    return float(np.mean((p - y) ** 2)) if p.size else float("nan")
+
+
+@st.cache_data(show_spinner="Checking calibration…", max_entries=4)
+def load_calibration(db_path: str, modified: float, universe: tuple[str, ...],
+                     test_start: date | None, end: date = DEFAULT_END,
+                     data_start: date = DEFAULT_DATA_START) -> dict[str, Any]:
+    """Reliability bins and Brier score per probability model, with the logged settings, up to ``end``."""
+    cfg = evaluate.WalkForwardConfig(test_start=test_start)
+    con = db.connect(db_path, read_only=True)
+    try:
+        returns = db.load_log_returns(con, universe, start=data_start)
+    finally:
+        con.close()
+    preds, skipped = calibration_preds(returns, cfg, end=end)
+    models = {name: {"bins": reliability(f["p"], f["y"]), "brier": brier(f["p"], f["y"]),
+                     "days": len(f), "rate": float(f["y"].mean()) if len(f) else float("nan")}
+              for name, f in preds.items() if len(f)}
+    return {"models": models, "skipped": skipped, "end": end}
+
+
+def calibration_chart(models: dict[str, dict[str, Any]]) -> alt.LayerChart:
+    frame = pd.concat([m["bins"].assign(model=CALIBRATION_NAMES[n]) for n, m in models.items()],
+                      ignore_index=True)
+    scale = alt.Scale(domain=[0, 1])
+    x = alt.X("predicted:Q", title="Predicted probability", scale=scale, axis=alt.Axis(format=".0%"))
+    y = alt.Y("realized:Q", title="Realized onset rate", scale=scale, axis=alt.Axis(format=".0%"))
+    color = alt.Color("model:N", title=None, legend=alt.Legend(orient="bottom"))
+    tips = [alt.Tooltip("model:N", title="Model"), alt.Tooltip("bin:N", title="Bin"),
+            alt.Tooltip("predicted:Q", title="Mean predicted", format=".1%"),
+            alt.Tooltip("realized:Q", title="Realized", format=".1%"),
+            alt.Tooltip("days:Q", title="Days", format=",")]
+    diag = alt.Chart(pd.DataFrame({"predicted": [0.0, 1.0], "realized": [0.0, 1.0]})).mark_line(
+        color="#888888", strokeDash=[5, 4], strokeWidth=1.5).encode(x=x, y=y)
+    lines = alt.Chart(frame).mark_line(strokeWidth=2).encode(x=x, y=y, color=color)
+    points = alt.Chart(frame).mark_circle(opacity=0.9).encode(
+        x=x, y=y, color=color, size=alt.Size("days:Q", legend=None, scale=alt.Scale(range=[30, 300])),
+        tooltip=tips)
+    return alt.layer(diag, lines, points).properties(height=320)
+
+
+def calibration_table(models: dict[str, dict[str, Any]]) -> pd.DataFrame:
+    return pd.DataFrame({CALIBRATION_NAMES[n]: {
+        "Brier score (lower is better)": f"{m['brier']:.4f}",
+        "Brier score of always predicting the average": f"{m['rate'] * (1 - m['rate']):.4f}",
+        "Days": f"{m['days']:,}",
+    } for n, m in models.items()}).T.rename_axis("Model")
+
+
+def show_calibration(c: dict[str, Any]) -> None:
+    st.subheader("Are the predicted probabilities right? (calibration)")
+    st.caption(f"Out-of-sample days up to {c['end'].isoformat()} only, grouped into {CALIBRATION_BINS} "
+               "equal-width bins of predicted probability. On the dashed line, a 30% prediction is "
+               "followed by a shift 30% of the time; points below it mean the model is too alarmed. "
+               "Point size: days in the bin. Diagnostic only: nothing is refitted from this chart.")
+    if not c["models"]:
+        st.info("Not enough out-of-sample history to check calibration yet.")
+    else:
+        show_chart(calibration_chart(c["models"]))
+        st.dataframe(calibration_table(c["models"]))
+        st.caption("Brier score: mean squared gap between the predicted probability and what happened "
+                   "(0 or 1). The second column is the score of a model that always predicts the "
+                   "realized average, so a useful model scores below it.")
+    for name, why in c["skipped"].items():
+        st.caption(f"{CALIBRATION_NAMES.get(name, 'All models')} not shown: {why}.")
+
+
 def history_tables(
     returns: pd.DataFrame, cfg: evaluate.WalkForwardConfig, spec: labels.LabelSpec,
     lab: pd.DataFrame, preds: dict[str, pd.DataFrame], end: date = DEFAULT_END,
@@ -578,6 +731,94 @@ def show_history(result: dict[str, Any]) -> None:
         st.info("Not enough out-of-sample history up to the cut-off date yet.")
     else:
         st.dataframe(regime_view(result["regimes"]))
+
+
+# --------------------------------------------------------------------------- other markets
+
+MARKET_KEY = "warning_market"
+MARKET_CHOICES = (labels.FROZEN_SPEC.reference_symbol, *markets.MARKETS)
+VERDICT_WORDS = {
+    "success": "✅ adds AUC over the volatility spike (whole range above 0)",
+    "wrong direction": "⚠️ lower AUC than the volatility spike (whole range below 0)",
+    "inconclusive": "➖ no clear difference (range includes 0)",
+}
+
+
+@st.cache_data(show_spinner="Scoring this market…", max_entries=len(markets.MARKETS))
+def load_market(db_path: str, modified: float, universe: tuple[str, ...], test_start: date | None,
+                market: str, data_start: date = DEFAULT_DATA_START,
+                end: date = DEFAULT_END) -> dict[str, Any] | None:
+    """:func:`markets.run_market` for ``market`` with the logged settings, on days from ``data_start``
+    up to ``end`` only. None when the database has no prices for ``market``."""
+    cfg = evaluate.WalkForwardConfig(test_start=test_start)
+    con = db.connect(db_path, read_only=True)
+    try:
+        returns = db.load_log_returns(con, universe, start=data_start)
+    finally:
+        con.close()
+    returns = returns.loc[returns.index <= pd.Timestamp(end)]
+    if returns.empty or market not in returns:
+        return None
+    res = markets.run_market(returns, market, cfg, end=end)
+    return {"market": market, "summary": markets.summary(res), "chance": res["chance"],
+            "data_start": data_start, "end": end}
+
+
+def market_table(r: dict[str, Any]) -> pd.DataFrame:
+    """One row per warning model: AUC, AUC gain over the market's own volatility spike, shifts caught,
+    the chance check and the reading-rule verdict, as :mod:`markets` reports them."""
+    s, chance = r["summary"], r["chance"]
+    few = s["n_onsets"] < MIN_ONSETS
+
+    def rng(m: dict[str, Any], key: str, fmt: str) -> str:
+        if pd.isna(m.get(key)) or pd.isna(m.get(key + "_lo")):
+            return "–"
+        return f"{m[key]:{fmt}} ({m[key + '_lo']:{fmt}} to {m[key + '_hi']:{fmt}})"
+
+    rows = {}
+    for name, m in s["models"].items():
+        recall = rng(m, "event_recall", ".0%")
+        caught = shifts_caught(name, m, chance if chance is not None and not chance.empty else None)
+        if few:
+            recall, caught = f"{recall} (inconclusive)", f"{caught} (inconclusive)"
+        rows[MODEL_NAMES[name]] = {
+            "AUC (0.5 = chance)": rng(m, "auc", ".2f"),
+            f"AUC gain over {r['market']} volatility spike":
+                "Baseline" if name == markets.BASE_MODEL else rng(m, "auc_gain", "+.3f"),
+            "Shifts caught (share, 95% range)": recall,
+            "Chance check": caught,
+            "Verdict": "Baseline" if name == markets.BASE_MODEL else
+                VERDICT_WORDS.get(s["verdict_auc_gain"].get(name, ""), s["verdict_auc_gain"].get(name, "–")),
+        }
+    return pd.DataFrame(rows).T.rename_axis("Model")
+
+
+def market_caption(r: dict[str, Any]) -> str:
+    n, m = r["summary"]["n_onsets"], r["market"]
+    text = (f"{m}: {n} shift{'s' if n != 1 else ''} into stress (onsets) scored out of sample, "
+            f"{r['summary']['n_folds']} folds, days {r['data_start'].isoformat()} to {r['end'].isoformat()}. "
+            f"Same frozen stress rule on {m}'s own prices; logged settings (60-day DMD window).")
+    if n < MIN_ONSETS:
+        text += (f" With fewer than {MIN_ONSETS} onsets, claims about shifts caught and the chance check "
+                 "are inconclusive.")
+    return text
+
+
+def show_market(r: dict[str, Any] | None, market: str) -> None:
+    st.subheader(f"Warning models with {market} as the target")
+    if r is None:
+        st.info(f"The database has no {market} prices up to {DEFAULT_END.isoformat()}. "
+                f"Add {market} to the universe and run `make data`.")
+        return
+    st.caption(market_caption(r))
+    if not r["summary"]["n_folds"]:
+        st.info("Not enough out-of-sample history for this market yet.")
+        return
+    st.dataframe(market_table(r))
+    st.caption("Exploratory, pre-declared in `docs/HOLDOUT_LOG.md` (idea `multi-market`). Brackets show "
+               "95% ranges. Verdict: the reading rule on AUC gain. Equity markets share most crashes, so "
+               "they are not independent confirmations.")
+    st.caption(CHANCE_CAPTION)
 
 
 # The News test tab shows progress only. These queries count rows and read timestamps; they never read
@@ -1045,6 +1286,26 @@ def show_health(db_path: Path, home: Path | None = None, today: date | None = No
         st.markdown(f"{'✅' if ok else '⚠️'} {text}")
 
 
+def show_spy_warnings(result: dict[str, Any], preds: dict[str, pd.DataFrame], start: pd.Timestamp,
+                      spans: pd.DataFrame) -> None:
+    """The Warning models tab for the main target (SPY), unchanged by the market picker."""
+    st.subheader("Which model warns best?")
+    st.caption("Each model was tested only on days it never saw. AUC measures how well its score "
+               "ranks days before a shift above other days: 0.5 = coin flip, 1.0 = perfect.")
+    st.caption(PERF_CAPTION)
+    show_auc_cards(result["metrics"])
+    st.subheader("Details")
+    show_metrics(result["metrics"], result.get("chance"))
+    st.subheader("Scores over time")
+    st.caption("Blue line: the model's score. Dashed gray line: its alert threshold, learned from "
+               "earlier data only. Gray bands: stress periods.")
+    for i, (name, p) in enumerate(preds.items()):
+        with st.expander(MODEL_NAMES[name], expanded=(i == 0)):
+            show_chart(_line_chart(p.loc[start:, ["score", "threshold"]], spans,
+                                   "score", "Score", ".2f", "threshold", height=200))
+    show_history(result)
+
+
 def main() -> None:
     settings = Settings.from_env()
     st.set_page_config(page_title="Regime Narrative Net", layout="wide")
@@ -1107,27 +1368,29 @@ def main() -> None:
         show_chart(_line_chart(shown[["drawdown"]], spans, "drawdown", "Drop", ".0%"))
 
     with warnings:
-        st.subheader("Which model warns best?")
-        st.caption("Each model was tested only on days it never saw. AUC measures how well its score "
-                   "ranks days before a shift above other days: 0.5 = coin flip, 1.0 = perfect.")
-        st.caption(PERF_CAPTION)
-        show_auc_cards(result["metrics"])
-        st.subheader("Details")
-        show_metrics(result["metrics"], result.get("chance"))
-        st.subheader("Scores over time")
-        st.caption("Blue line: the model's score. Dashed gray line: its alert threshold, learned from "
-                   "earlier data only. Gray bands: stress periods.")
-        for i, (name, p) in enumerate(preds.items()):
-            with st.expander(MODEL_NAMES[name], expanded=(i == 0)):
-                show_chart(_line_chart(p.loc[start:, ["score", "threshold"]], spans,
-                                            "score", "Score", ".2f", "threshold", height=200))
-        show_history(result)
+        market = st.selectbox("Market", MARKET_CHOICES, key=MARKET_KEY,
+                              help="Which market's shifts into stress the models try to warn of. "
+                                   f"{MARKET_CHOICES[0]} is the main target; the others are exploratory.")
+        if market != MARKET_CHOICES[0]:
+            try:
+                show_market(load_market(str(path), path.stat().st_mtime, settings.universe,
+                                        settings.eval_start, market, settings.data_start), market)
+            except duckdb.IOException as exc:
+                if db_is_busy(exc):
+                    show_db_busy("retry_market")
+                else:
+                    st.warning("The database is in use by another command. "
+                               "Reload this page when it finishes.")
+        else:
+            show_spy_warnings(result, preds, start, spans)
 
     with findings:
         st.markdown("Two pre-declared research questions, answered from the data in this database.")
         try:
             show_findings(load_findings(str(path), path.stat().st_mtime, settings.universe,
                                         settings.eval_start, data_start=settings.data_start))
+            show_calibration(load_calibration(str(path), path.stat().st_mtime, settings.universe,
+                                              settings.eval_start, data_start=settings.data_start))
         except duckdb.IOException as exc:
             if db_is_busy(exc):
                 show_db_busy("retry_findings")
