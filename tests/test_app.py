@@ -771,6 +771,79 @@ def test_load_close_stops_at_cut(synthetic_returns, tmp_path):
     assert close.index[-1] <= pd.Timestamp(DEFAULT_END) and len(close) > 250
 
 
+def _old_today(result):
+    """The Today box values as main() built them from load_analysis before load_today existed."""
+    base = result["preds"].get(evaluate.PERSIST_BASE)
+    summary = app.today_summary(result["fresh"]["last_price"], {**result["preds"], **result["extra_preds"]},
+                                date(2027, 1, 4))
+    return summary, app.today_chart_data(result["close"], None if base is None else base["alert"])
+
+
+@pytest.mark.parametrize("test_start", [None, date(2022, 3, 1)])
+def test_load_today_matches_full_analysis(synthetic_returns, tmp_path, test_start):
+    rets = synthetic_returns(n=1900, crash_at=1620)          # runs into 2026, past the performance cut
+    rets.index = pd.bdate_range("2019-01-01", periods=len(rets), name="ts")
+    _write_prices(tmp_path / "test.duckdb", rets)
+    st.cache_data.clear()
+    args = (str(tmp_path / "test.duckdb"), 0.0, ("SPY", "QQQ", "TLT", "GLD"),
+            evaluate.WalkForwardConfig(test_start=test_start))
+    result, today = app.load_analysis(*args), app.load_today(*args)
+    old_summary, (old_frame, old_spans) = _old_today(result)
+    new_summary = app.today_summary(today["last_price"], today["preds"], date(2027, 1, 4))
+    assert new_summary == old_summary and new_summary["n_scored"] == 4
+    frame, spans = app.today_chart_data(today["close"], today["alerts"])
+    pd.testing.assert_frame_equal(frame, old_frame)
+    pd.testing.assert_frame_equal(spans, old_spans)
+    assert not spans.empty
+    old = {**result["preds"], **result["extra_preds"]}
+    for name, p in today["preds"].items():                 # every recent row equals the full run's
+        pd.testing.assert_frame_equal(p, old[name].loc[p.index], check_dtype=False)
+        assert p.index[-1] == old[name].index[-1] and len(p) < len(old[name])
+
+
+def test_load_today_runs_no_full_walk_forward_or_chance(synthetic_returns, tmp_path, monkeypatch):
+    rets = synthetic_returns(n=1200, crash_at=800)
+    _write_prices(tmp_path / "test.duckdb", rets)
+
+    def banned(*a, **k):
+        raise AssertionError("heavy scoring in load_today")
+
+    for fn in ("walk_forward", "chance_recall", "score_predictions", "add_ranges"):
+        monkeypatch.setattr(evaluate, fn, banned)
+    monkeypatch.setattr(volatility, "evaluate_signals", banned)
+    st.cache_data.clear()
+    today = app.load_today(str(tmp_path / "test.duckdb"), 0.0, ("SPY", "QQQ", "TLT", "GLD"),
+                           evaluate.WalkForwardConfig())
+    assert set(today["preds"]) == set(evaluate.REPORTED)
+
+
+def test_recent_predictions_equal_walk_forward_rows(synthetic_returns):
+    rets = synthetic_returns(n=1200, crash_at=800)
+    lab = labels.build_labels(rets["SPY"], labels.FROZEN_SPEC)
+    cfg = evaluate.WalkForwardConfig()
+    score = evaluate.model_scores(rets, cfg)["vol_spike_20d"]
+    full, _ = evaluate.walk_forward(score, lab["target"], 20, cfg.min_train, cfg.step)
+    for since in (full.index[0], full.index[300], full.index[-1]):
+        recent = app.recent_predictions(score, lab["target"], 20, cfg, since)
+        pd.testing.assert_frame_equal(recent, full.loc[recent.index])
+        assert recent.index[0] <= since and recent.index[-1] == full.index[-1]
+    assert app.recent_predictions(score.iloc[:100], lab["target"], 20, cfg, score.index[0]).empty
+
+
+def test_today_box_renders_before_research_scoring(run_app, synthetic_returns, tmp_path, monkeypatch):
+    _write_prices(tmp_path / "test.duckdb", synthetic_returns(n=1000, crash_at=850))
+
+    def broken(*a, **k):
+        raise RuntimeError("research scoring failed")
+
+    monkeypatch.setattr(evaluate, "chance_recall", broken)
+    st.cache_data.clear()
+    at = run_app()
+    assert at.exception                                     # the research part fails...
+    assert "**Today**" in " ".join(m.value for m in at.main.children[1].markdown)   # ...after Today
+    assert not at.tabs
+
+
 def test_themed_sets_light_and_dark_colors():
     chart = alt.Chart(pd.DataFrame({"a": [1]})).mark_point().encode(x="a:Q")
     for name, t in app.CHART_THEMES.items():

@@ -95,25 +95,110 @@ def load_freshness(con: duckdb.DuckDBPyConnection, symbol: str, runs: pd.DataFra
     }
 
 
-@st.cache_data(show_spinner="Scoring models…", max_entries=8)
+@st.cache_data(show_spinner="Reading prices…", max_entries=8)
+def load_scores(
+    db_path: str, modified: float, universe: tuple[str, ...], cfg: evaluate.WalkForwardConfig,
+    data_start: date = DEFAULT_DATA_START,
+) -> dict[str, Any] | None:
+    """Returns, labels and every model's daily score on all days, shared by the Today box and the
+    research tabs so the scores are computed once per data change. None without SPY prices."""
+    spec = labels.FROZEN_SPEC
+    con = db.connect(db_path, read_only=True)
+    try:
+        returns = db.load_log_returns(con, universe, start=data_start)
+        price = _fetch_or_none(con, FRESH_PRICE_SQL, [spec.reference_symbol])
+        close = load_close(con, spec.reference_symbol, start=data_start)
+    finally:
+        con.close()
+    if returns.empty or spec.reference_symbol not in returns:
+        return None
+    return {"returns": returns, "labels": labels.build_labels(returns[spec.reference_symbol], spec),
+            "scores": evaluate.model_scores(returns, cfg, spec.reference_symbol), "close": close,
+            "last_price": price[0] if price else None}
+
+
+def _fold_starts(score: pd.Series, target: pd.Series,
+                 cfg: evaluate.WalkForwardConfig) -> tuple[pd.DataFrame, range]:
+    """The frame and fold start rows :func:`evaluate.walk_forward` uses for ``score``."""
+    df = pd.DataFrame({"score": score, "y": target.reindex(score.index)}).dropna(subset=["score"])
+    first = cfg.min_train
+    if cfg.test_start is not None:
+        first = max(first, int(df.index.searchsorted(pd.Timestamp(cfg.test_start))))
+    return df, range(first, len(df), cfg.step)
+
+
+def recent_predictions(score: pd.Series, target: pd.Series, horizon: int,
+                       cfg: evaluate.WalkForwardConfig, since: pd.Timestamp) -> pd.DataFrame:
+    """The rows of :func:`evaluate.walk_forward` from the fold holding ``since`` onward, identical to
+    the full run's, but fitting the threshold of those folds only."""
+    df, starts = _fold_starts(score, target, cfg)
+    pos = int(df.index.searchsorted(pd.Timestamp(since)))
+    preds = []
+    for k, i in enumerate(starts):
+        if i + cfg.step <= pos:
+            continue
+        train, test = df.iloc[: max(i - horizon, 0)], df.iloc[i: i + cfg.step]
+        thr = evaluate.fit_threshold(train["score"], train["y"])
+        preds.append(test.assign(threshold=thr, alert=test["score"] > thr, fold=k))
+    if not preds:
+        return pd.DataFrame(columns=["score", "y", "threshold", "alert", "fold"])
+    return pd.concat(preds)
+
+
+@st.cache_data(show_spinner="Reading today's status…", max_entries=8)
+def load_today(
+    db_path: str, modified: float, universe: tuple[str, ...], cfg: evaluate.WalkForwardConfig,
+    data_start: date = DEFAULT_DATA_START,
+) -> dict[str, Any] | None:
+    """What the Today box shows: the latest price date, each reported model's latest alert and the
+    close chart's alert spans. Fits only the recent folds' thresholds; no metrics or chance levels."""
+    base = load_scores(db_path, modified, universe, cfg, data_start)
+    if base is None:
+        return None
+    spec = labels.FROZEN_SPEC
+    close, lab = base["close"], base["labels"]
+    shown = close.loc[close.index <= pd.Timestamp(DEFAULT_END)].tail(TODAY_CHART_DAYS)
+    since = shown.index[0] if len(shown) else lab.index[-1]
+    preds = {name: recent_predictions(s, lab["target"], spec.horizon, cfg, since)
+             for name, s in base["scores"].items()}
+    ref = base["returns"][spec.reference_symbol]
+    preds[evaluate.PERSIST_MODEL] = _recent_persist(ref, base["scores"], preds, lab, cfg)
+    vol = preds.get(evaluate.PERSIST_BASE)
+    return {"last_price": base["last_price"], "close": close, "preds": preds,
+            "alerts": None if vol is None else vol["alert"]}
+
+
+def _recent_persist(ref: pd.Series, scores: dict[str, pd.Series], recent: dict[str, pd.DataFrame],
+                    lab: pd.DataFrame, cfg: evaluate.WalkForwardConfig) -> pd.DataFrame:
+    """:func:`persist_preds` on the recent rows, empty exactly when the full run's would be."""
+    empty = pd.DataFrame(columns=["score", "threshold", "alert"])
+    base = recent.get(evaluate.PERSIST_BASE)
+    if base is None or base.empty:
+        return empty
+    df, starts = _fold_starts(scores[evaluate.PERSIST_BASE], lab["target"], cfg)
+    raw = evaluate.vol_spike_score(ref, cfg.vol_window, cfg.score_lookback, cfg.score_min_periods)
+    if evaluate.persistence_score(raw).reindex(df.index[starts.start:]).isna().any():
+        return base.iloc[:0]
+    return evaluate.persistence_predictions(raw, base)
+
+
+@st.cache_data(show_spinner="Scoring the research tabs…", max_entries=8)
 def load_analysis(
     db_path: str, modified: float, universe: tuple[str, ...], cfg: evaluate.WalkForwardConfig,
     data_start: date = DEFAULT_DATA_START,
 ) -> dict[str, Any] | None:
     """Labels, out-of-sample predictions and metrics. ``modified`` refreshes the cache on new data."""
     spec = labels.FROZEN_SPEC
+    base = load_scores(db_path, modified, universe, cfg, data_start)
     con = db.connect(db_path, read_only=True)
     try:
-        returns = db.load_log_returns(con, universe, start=data_start)
         runs = con.execute(RECENT_RUNS_SQL).df()
         fresh = load_freshness(con, spec.reference_symbol, runs)
-        close = load_close(con, spec.reference_symbol, start=data_start)
     finally:
         con.close()
-    if returns.empty or spec.reference_symbol not in returns:
+    if base is None:
         return None
-    lab = labels.build_labels(returns[spec.reference_symbol], spec)
-    scores = evaluate.model_scores(returns, cfg, spec.reference_symbol)
+    returns, lab, scores, close = base["returns"], base["labels"], base["scores"], base["close"]
     preds = _walk_forward_all(scores, lab, cfg, spec)
     extra = {evaluate.PERSIST_MODEL: persist_preds(returns[spec.reference_symbol], preds, cfg)}
     # Current status (Today box, alert cards, score charts) uses every day: it needs no labels.
@@ -286,7 +371,7 @@ def today_chart(close: pd.Series, alerts: pd.Series | None,
 
 
 def show_today(s: dict[str, Any], chart: alt.TopLevelMixin | None = None) -> None:
-    """The read-only summary at the top of the page, from the cached analysis."""
+    """The read-only summary at the top of the page, from :func:`load_today`."""
     with st.container(border=True):
         when = "no data" if s["as_of"] is None else f"{s['as_of']:%d %B %Y}"
         st.markdown(f"**Today** · latest data {when} · {behind_words(s['days_behind'])}")
@@ -981,9 +1066,13 @@ def main() -> None:
     st.sidebar.caption("Results are logged with 60 days. Choosing the window that scores best here "
                        "would be tuning on the test period.")
     cfg = evaluate.WalkForwardConfig(dmd_window=window, test_start=settings.eval_start)
+    key = (str(path), path.stat().st_mtime, settings.universe, cfg, settings.data_start)
     try:
-        result = load_analysis(str(path), path.stat().st_mtime, settings.universe, cfg,
-                               settings.data_start)
+        today = load_today(*key)     # the Today box first: no metrics or chance levels needed
+        if today is not None:
+            show_today(today_summary(today["last_price"], today["preds"], date.today()),
+                       today_chart(today["close"], today["alerts"]))
+        result = None if today is None else load_analysis(*key)
     except duckdb.IOException as exc:
         if db_is_busy(exc):
             show_db_busy("retry_analysis")
@@ -1004,11 +1093,7 @@ def main() -> None:
     shown = lab.loc[start:]
     spans = stress_spans(shown["stress"])
     spec = labels.FROZEN_SPEC
-    base = preds.get(evaluate.PERSIST_BASE)
-    show_today(today_summary(result["fresh"]["last_price"], {**preds, **result["extra_preds"]},
-                             date.today()),
-               today_chart(result["close"], None if base is None else base["alert"]))
-    overview, warnings, findings, vol, news, health, *plugin_tab, runs = st.tabs(TABS)
+    overview,warnings, findings, vol, news, health, *plugin_tab, runs = st.tabs(TABS)
 
     with overview:
         st.markdown("This dashboard tracks whether the market is calm or under stress, and whether "
