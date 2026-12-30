@@ -86,6 +86,7 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `narrative.py` | Daily news signal and the planned test | Built; result locked until the planned look |
 | `test_plan.py` | Frozen settings of the [test plan](docs/TEST_PLAN.md) | ✅ |
 | `app.py` | Dashboard: today's status, warning models, volatility, news-test progress, health, runs | ✅ |
+| `logged_runs.py` | Dashboard sections for the latest logged research runs (read-only) | ✅ |
 | `notify.py` | Opt-in Mac notification when a warning model turns on | ✅ |
 | `macapp.py` | Native Mac window for the dashboard | ✅ |
 | `launchagent.py` | Opt-in weekday price refresh on a Mac | ✅ |

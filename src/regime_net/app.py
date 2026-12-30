@@ -21,6 +21,7 @@ import pandas as pd
 import streamlit as st
 
 from regime_net import (
+    backup,
     boosting,
     crossasset,
     db,
@@ -30,6 +31,7 @@ from regime_net import (
     incremental,
     labels,
     launchagent,
+    logged_runs,
     markets,
     narrative,
     uncertainty,
@@ -490,6 +492,15 @@ def persistence_table(m: dict[str, dict[str, Any]], chance: pd.DataFrame | None 
         "Days with an alert": f"{x['alert_rate']:.1%}",
         "Shifts caught": shifts_caught(n, x, chance),
     } for n, x in m.items()}).T.rename_axis("Model")
+
+
+def load_logged_runs(db_path: str) -> dict[str, Any]:
+    """The latest logged run of each research kind; reads the ``runs`` table only."""
+    con = db.connect(db_path, read_only=True)
+    try:
+        return logged_runs.load(con)
+    finally:
+        con.close()
 
 
 def show_findings(f: dict[str, Any] | None) -> None:
@@ -1275,14 +1286,25 @@ def health_rows(s: freshness.Status, installed: bool) -> list[tuple[bool, str]]:
     return rows
 
 
-def show_health(db_path: Path, home: Path | None = None, today: date | None = None) -> None:
+def backup_row(db_path: Path, second_dir: str | Path | None = None) -> tuple[bool, str] | None:
+    """A warning row when the newest backup shrank (from :func:`backup.backup_status`), else None.
+
+    The newest-backup row comes from :mod:`regime_net.freshness`; nothing is added when all is well.
+    """
+    shrink_warning = backup.backup_status(db_path, second_dir=second_dir)[2]
+    return (False, str(shrink_warning)) if shrink_warning else None
+
+
+def show_health(db_path: Path, home: Path | None = None, today: date | None = None,
+                second_dir: str | Path | None = None) -> None:
     """Read-only checks of the refresh pipeline, one plain sentence each."""
     home = home or Path.home()
     s = freshness.status(db_path, today, home)
     st.subheader("Is the refresh pipeline healthy?")
     st.caption("Read-only checks. The daily refresh alerts on your Mac when prices fall more than "
                f"{freshness.MAX_BEHIND} trading days behind or the refresh fails.")
-    for ok, text in health_rows(s, launchagent.plist_path(home).exists()):
+    extra = backup_row(db_path, second_dir)
+    for ok, text in health_rows(s, launchagent.plist_path(home).exists()) + ([extra] if extra else []):
         st.markdown(f"{'✅' if ok else '⚠️'} {text}")
 
 
@@ -1385,12 +1407,14 @@ def main() -> None:
             show_spy_warnings(result, preds, start, spans)
 
     with findings:
-        st.markdown("Two pre-declared research questions, answered from the data in this database.")
+        st.markdown("Two pre-declared research questions, answered from the data in this database, "
+                    "then the latest logged runs of the other research.")
         try:
             show_findings(load_findings(str(path), path.stat().st_mtime, settings.universe,
                                         settings.eval_start, data_start=settings.data_start))
             show_calibration(load_calibration(str(path), path.stat().st_mtime, settings.universe,
                                               settings.eval_start, data_start=settings.data_start))
+            logged_runs.show(load_logged_runs(str(path)))
         except duckdb.IOException as exc:
             if db_is_busy(exc):
                 show_db_busy("retry_findings")
@@ -1418,7 +1442,7 @@ def main() -> None:
             st.info("This database has no news tables yet. Run `make news` to collect headlines.")
 
     with health:
-        show_health(path)
+        show_health(path, second_dir=settings.backup_dir)
 
     if PLUGIN:
         with plugin_tab[0]:

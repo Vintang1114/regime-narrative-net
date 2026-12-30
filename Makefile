@@ -10,7 +10,7 @@ WINDOW ?= 60
 PYTHON ?= python3.14
 DEST   ?= $(HOME)/Desktop/Regime Dashboard.command
 
-.PHONY: help install lock key data check-data news score score-gemini news-test backup restore-latest baseline evaluate incremental notify test app launcher mac-app daily-refresh-install daily-refresh-uninstall lint leak-scan clean
+.PHONY: help install lock key data check-data news score score-gemini news-test backup restore-latest baseline evaluate incremental crossasset markets extended boosting spells notify test app launcher mac-app daily-refresh-install daily-refresh-uninstall lint leak-scan clean
 
 help:  ## Show available commands
 	@grep -E "^[a-z-]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -66,6 +66,21 @@ evaluate:  ## Walk-forward eval of both targets, with 95% ranges
 
 incremental:  ## Does the DMD score add warning value on top of volatility? Logs a run
 	$(PY) -m regime_net.incremental
+
+crossasset:  ## Do cross-asset features add warning value? Logs a run
+	$(PY) -m regime_net.crossasset
+
+markets:  ## Warning models on other markets. Logs a run
+	$(PY) -m regime_net.markets
+
+extended:  ## Walk-forward from 2005 (needs prices from 2005). Logs a run
+	$(PY) -m regime_net.extended
+
+boosting:  ## Gradient boosting warning model (needs the ml extra). Logs a run
+	$(PY) -m regime_net.boosting
+
+spells:  ## Alert-spell diagnostic (exploratory). Logs a run
+	$(PY) -m regime_net.spells
 
 notify:  ## Mac notification if a warning model newly turned on today (DRY=1 just prints)
 	$(PY) -m regime_net.notify $(if $(DRY),--dry-run)
