@@ -1,0 +1,25 @@
+#!/bin/bash
+# Launcher inside "Regime Dashboard.app". `make mac-app` fills in the two paths below.
+REPO="@@REGIME_NET_HOME@@"
+PY="@@REGIME_NET_PYTHON@@"
+LOG="$HOME/Library/Logs/RegimeDashboard.log"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+
+alert() {
+    /usr/bin/osascript -e "display dialog \"$1\" with title \"Regime Dashboard\" buttons {\"OK\"} default button 1 with icon caution" >/dev/null 2>&1
+}
+
+if ! cd "$REPO" 2>/dev/null || [ ! -f src/regime_net/app.py ]; then
+    alert "Could not find the regime-narrative-net folder ($REPO). Run make mac-app again from the repo."
+    exit 1
+fi
+if [ ! -x "$PY" ]; then
+    alert "The dashboard is not set up yet. In Terminal, go to $REPO and run: make install"
+    exit 1
+fi
+
+mkdir -p "$(dirname "$LOG")"
+export REGIME_APP_ICON="$HERE/../Resources/AppIcon.icns"
+export PYTHONPATH="$REPO/src${PYTHONPATH:+:$PYTHONPATH}"
+echo "=== $(date) starting" >>"$LOG"
+exec "$PY" -m regime_net.macapp >>"$LOG" 2>&1

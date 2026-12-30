@@ -1,0 +1,91 @@
+.DEFAULT_GOAL := help
+VENV   ?= .venv
+PY     := $(VENV)/bin/python
+START  ?= 2015-01-01
+NEWS_START ?= 2025-01-01
+LIMIT  ?= 20
+LOOK   ?=
+WINDOW ?= 60
+PYTHON ?= python3.14
+DEST   ?= $(HOME)/Desktop/Regime Dashboard.command
+
+.PHONY: help install lock key data check-data news score score-gemini news-test baseline evaluate test app launcher mac-app lint leak-scan clean
+
+help:  ## Show available commands
+	@grep -E "^[a-z-]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
+
+$(PY):
+	$(PYTHON) -m venv $(VENV)
+	@$(PY) -c 'import sys; sys.exit(sys.version_info < (3, 14))' || { rm -f $(PY); echo "Error: $(VENV) needs Python 3.14+; delete it and rerun with PYTHON=python3.14" >&2; exit 1; }
+
+install: $(PY)  ## Create .venv and install package + extras
+	$(PY) -m pip install --upgrade pip
+	$(PY) -m pip install -e ".[market,llm,dev]"
+	@test -f .env || cp .env.example .env
+
+lock:  ## Pin exact installed versions to requirements.txt (rerun after upgrades)
+	@printf '%s\n' "# Exact versions tested with $$($(PY) -c 'import platform; print("Python", platform.python_version())')." \
+		"# Regenerate with: make lock    Install with: pip install -r requirements.txt && pip install -e . --no-deps" \
+		> requirements.txt
+	$(PY) -m pip freeze --exclude-editable | sort -f >> requirements.txt
+
+key:  ## Save your Gemini API key in .env without showing it
+	@./scripts/set_key.sh
+
+data:  ## Download daily prices for the universe into DuckDB, then check them
+	$(PY) -m regime_net.ingest prices --yfinance --start $(START)
+	$(PY) -m regime_net.checks
+
+check-data:  ## Check the prices for duplicates, bad values, gaps and stale symbols (read-only)
+	$(PY) -m regime_net.checks
+
+news:  ## Download GDELT headlines since NEWS_START (rerun any time to catch up)
+	$(PY) -m regime_net.gdelt --start $(NEWS_START)
+
+score:  ## Score LIMIT waiting headlines with Phi-4 on this computer (default 20)
+	$(PY) -m regime_net.llm_scout --limit $(LIMIT)
+
+score-gemini:  ## Score LIMIT headlines from April 2026 with Gemini, for comparison only
+	$(PY) -m regime_net.llm_scout --gemini --start 2026-04-01 --limit $(LIMIT)
+
+news-test:  ## Progress of the news test; LOOK=1 or LOOK=2 runs a planned look once it is ready
+	$(PY) -m regime_net.narrative $(if $(LOOK),--look $(LOOK))
+
+baseline:  ## Run the pure-math rolling DMD baseline and log a run
+	$(PY) -m regime_net.dmd --window $(WINDOW)
+
+evaluate:  ## Walk-forward eval of both targets, with 95% ranges
+	$(PY) -m regime_net.evaluate --window $(WINDOW)
+
+test:  ## Run the offline test suite (no keys, no network, no real DB)
+	$(PY) -m pytest
+
+app:  ## Launch the Streamlit dashboard
+	$(PY) -m streamlit run src/regime_net/app.py
+
+launcher:  ## Put a double-click 'Regime Dashboard' launcher on your Desktop (Mac; DEST=... to change)
+	sed 's|@@REGIME_NET_HOME@@|$(CURDIR)|g' "scripts/Regime Dashboard.command" > "$(DEST)"
+	chmod +x "$(DEST)"
+	@echo "Installed: $(DEST)"
+
+mac-app:  ## Build a native 'Regime Dashboard.app' with a Dock icon (Mac; DEST=dir, default ~/Applications)
+	DEST="$(if $(filter command line environment,$(origin DEST)),$(DEST),$(HOME)/Applications)" \
+		VENV="$(abspath $(VENV))" bash scripts/build_mac_app.sh
+
+lint:  ## Lint with ruff
+	$(PY) -m ruff check src tests
+
+leak-scan:  ## Fail if a tracked file holds an API key, token or private key (same check as CI)
+	@rc=0; out=$$(git grep -nIE \
+		-e 'AIza[0-9A-Za-z_-]{30,}' \
+		-e 'sk-ant-[0-9A-Za-z_-]{20,}' \
+		-e 'gh[pousr]_[0-9A-Za-z]{30,}' \
+		-e '-----BEGIN [A-Z ]*PRIVATE KEY-----') || rc=$$?; \
+	if [ $$rc -eq 0 ]; then printf '%s\n' "$$out" | cut -d: -f1,2; \
+		echo "Possible secret in the tracked files above. Remove it and rotate the key." >&2; exit 1; \
+	elif [ $$rc -ne 1 ]; then echo "git grep failed (exit $$rc)" >&2; exit $$rc; fi; \
+	echo "Leak scan: no matches."
+
+clean:  ## Remove caches (keeps data/ and .venv)
+	rm -rf .pytest_cache .ruff_cache build dist src/*.egg-info
+	find . -name __pycache__ -type d -prune -exec rm -rf {} +

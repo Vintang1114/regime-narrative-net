@@ -1,0 +1,32 @@
+[
+  {
+    "article_id": "fixture-001",
+    "source": "fixture-wire",
+    "url": "https://example.com/news/001",
+    "title": "Central bank signals slower pace of rate cuts",
+    "body": "Synthetic fixture text. Policymakers indicated inflation remains sticky.",
+    "symbols": ["tlt", "SPY"],
+    "published_at": "2024-03-01T14:00:00Z",
+    "ingested_at": "2024-03-01T14:05:00Z"
+  },
+  {
+    "article_id": "fixture-002",
+    "source": "fixture-wire",
+    "url": "https://example.com/news/002",
+    "title": "Gold climbs as safe-haven demand rises",
+    "body": "Synthetic fixture text. Investors rotated into precious metals.",
+    "symbols": ["GLD"],
+    "published_at": "2024-03-04T09:30:00Z",
+    "ingested_at": "2024-03-04T09:31:00Z"
+  },
+  {
+    "article_id": "fixture-003-late",
+    "source": "fixture-archive",
+    "url": "https://example.com/news/003",
+    "title": "Tech earnings beat expectations",
+    "body": "Synthetic fixture text. Published early but only ingested two days later (backfill).",
+    "symbols": ["QQQ"],
+    "published_at": "2024-03-01T20:00:00Z",
+    "ingested_at": "2024-03-03T08:00:00Z"
+  }
+]

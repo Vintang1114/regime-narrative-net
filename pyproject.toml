@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "regime-narrative-net"
+version = "0.1.0"
+description = "Market Regime & Narrative Network: rolling DMD + correlation graphs + LLM narrative sentiment, evaluated walk-forward without look-ahead bias."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.14"
+dependencies = [
+    "duckdb>=2.0",
+    "numpy>=2.5",
+    "scipy>=1.18",
+    "pandas>=3.1",
+    "networkx>=3.7",
+    "pydantic>=2.14",
+    "pytest>=9.2",
+    "streamlit>=1.69",
+    "python-dotenv>=1.2",
+]
+
+[project.optional-dependencies]
+market = ["yfinance>=1.9"]           # `make data` price downloads
+llm = ["google-genai>=3.12", "anthropic>=0.40"]  # Week 3 narrative layer
+dev = ["ruff>=0.17"]
+mac = ["pywebview>=5"]                # `make mac-app` native window (macOS only)
+
+[project.scripts]
+regime-ingest = "regime_net.ingest:main"
+regime-news = "regime_net.gdelt:main"
+regime-score = "regime_net.llm_scout:main"
+regime-news-test = "regime_net.narrative:main"
+regime-baseline = "regime_net.dmd:main"
+regime-evaluate = "regime_net.evaluate:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/regime_net"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -q"
+
+[tool.ruff]
+line-length = 110
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
