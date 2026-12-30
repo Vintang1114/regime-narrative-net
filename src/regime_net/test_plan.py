@@ -17,17 +17,20 @@ from regime_net import gdelt, llm_scout
 class TestPlan:
     __test__ = False                       # tells pytest this is not a test class
 
-    version: str = "narrative-v3"
-    model: str = "gemini-3.8-flash"
-    thinking_level: str = "low"
+    version: str = "narrative-v4"
+    model: str = "phi4:14b"                # run locally with Ollama
+    model_digest: str = "ac896e5b8b34a1f4efa7b14d7520725140d5512484457fab45d2a4ea14c69dba"
+    temperature: int = 0
+    seed: int = 0
+    context_tokens: int = 4096
     reply_format: str = "json-schema"
-    max_output_tokens: int = llm_scout.MAX_OUTPUT_TOKENS
-    max_retries: int = llm_scout.MAX_RETRIES
+    max_output_tokens: int = 300
+    max_retries: int = 0                   # the same request always gets the same answer
     prompt_version: str = llm_scout.PROMPT_VERSION
     prompt_sha256: str = hashlib.sha256(llm_scout.PROMPT_TEMPLATE.encode()).hexdigest()
     news_filter: str = gdelt.FILTER_VERSION
     batch_hours_utc: tuple[int, ...] = gdelt.BATCH_HOURS_UTC
-    test_start: str = "2026-04-01"
+    test_start: str = "2025-01-01"
     horizon_days: int = 20
     daily_cutoff_utc: str = "21:00"
     embargo_minutes: int = 15

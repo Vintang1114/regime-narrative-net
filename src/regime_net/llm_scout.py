@@ -1,10 +1,12 @@
 """Narrative layer: turn news into structured sentiment with an LLM, cached for reproducibility.
 
-``make score`` sends unscored headlines to Gemini, following ``docs/TEST_PLAN.md``:
+``make score`` scores waiting headlines with Phi-4 on this computer (through Ollama), following
+``docs/TEST_PLAN.md``. ``make score-gemini`` does the same with Gemini, for comparison only.
 
 * Every reply must report which model version answered. If that is not the model we asked for, or it
   differs from earlier replies, scoring stops (:class:`ModelVersionError`).
-* An invalid reply is retried up to three times. After that the headline is recorded in
+* An invalid Gemini reply is retried up to three times. Phi-4 gives the same answer to the same request,
+  so it gets one try. After that the headline is recorded in
   ``llm_failures`` and left out for good, so nobody can keep retrying until they like the answer.
 * Connection, quota and key problems are not invalid replies. They stop the run, and the next run
   carries on from there.
@@ -19,6 +21,7 @@ import argparse
 import json
 import logging
 import re
+import urllib.request
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -35,6 +38,7 @@ log = logging.getLogger(__name__)
 
 MAX_RETRIES = 3              # extra tries after a first invalid reply
 MAX_OUTPUT_TOKENS = 4096     # includes thinking; stops a runaway reply from getting expensive
+OLLAMA_URL = "http://localhost:11434"        # this computer only; headlines never leave it
 
 # Bump this whenever the prompt text or output schema changes. It is part of the cache key.
 PROMPT_VERSION = "sentiment-v0.2.0"
@@ -158,6 +162,49 @@ class GeminiClient:
         )
 
 
+def _ollama(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    data = None if payload is None else json.dumps(payload).encode()
+    request = urllib.request.Request(OLLAMA_URL + path, data, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=300) as response:
+        return json.load(response)
+
+
+class OllamaClient:
+    """A fixed open model on this computer. ``digest`` identifies the exact model file.
+
+    The file's digest is read again for every reply, so replacing the model stops the run.
+    """
+
+    def __init__(self, model: str, digest: str, context_tokens: int, max_output_tokens: int) -> None:
+        self.model, self.digest = model, digest
+        self._options = {"temperature": 0, "seed": 0, "num_ctx": context_tokens,
+                         "num_predict": max_output_tokens}
+
+    def installed_digest(self) -> str:
+        try:
+            models = _ollama("/api/tags")["models"]
+        except OSError as exc:
+            raise ConnectionError("Ollama is not running. Open the Ollama app and try again.") from exc
+        found = {m["name"]: m["digest"] for m in models}
+        if self.model not in found:
+            raise ModelVersionError(f"{self.model} is not installed. Run: ollama pull {self.model}")
+        return found[self.model]
+
+    def complete(self, prompt: str) -> Completion:
+        digest = self.installed_digest()
+        if digest != self.digest:
+            raise ModelVersionError(
+                f"{self.model} on this computer is file {digest[:12]}, but the test plan uses "
+                f"{self.digest[:12]}")
+        reply = _ollama("/api/generate", {
+            "model": self.model, "prompt": prompt, "stream": False,
+            "format": SentimentResult.model_json_schema(), "options": self._options,
+        })
+        return Completion(reply.get("response", ""), f"{self.model}@{digest}",
+                          reply.get("prompt_eval_count", 0), reply.get("eval_count", 0),
+                          reply.get("done_reason", ""))
+
+
 class ClaudeClient:
     """Optional devil's advocate: challenges the primary score on high-relevance articles."""
 
@@ -209,11 +256,12 @@ def request_score(client: LLMClient, article: Article, max_retries: int = MAX_RE
 def check_model_version(con, model: str, prompt_version: str, reported: str | None) -> None:
     """Raise unless ``reported`` is ``model`` itself and matches every earlier reply.
 
-    A numbered release such as ``model-001`` counts as the same model; ``model-lite`` does not.
+    A numbered release such as ``model-001`` or a file digest such as ``model@ab12…`` counts as the same
+    model; ``model-lite`` does not.
     """
     if not reported:
         raise ModelVersionError(f"{model}: the reply did not say which model version answered")
-    if not re.fullmatch(re.escape(model.removeprefix("models/")) + r"(-[\d-]+)?",
+    if not re.fullmatch(re.escape(model.removeprefix("models/")) + r"(-[\d-]+|@[0-9a-f]{64})?",
                         reported.removeprefix("models/")):
         raise ModelVersionError(f"asked for {model!r} but {reported!r} answered")
     earlier = {r[0] for table in ("llm_cache", "llm_failures") for r in con.execute(
@@ -276,7 +324,7 @@ def unscored_articles(
 
 def score_all(
     path: str | Path, client: LLMClient, start: date, *, limit: int | None = None,
-    embargo_minutes: int = 0, workers: int = 4, group: int = 20,
+    embargo_minutes: int = 0, workers: int = 4, group: int = 20, max_retries: int = MAX_RETRIES,
 ) -> dict[str, int]:
     """Score up to ``limit`` waiting articles, saving after each group.
 
@@ -292,7 +340,7 @@ def score_all(
 
     def attempt(article: Article) -> Outcome | Exception:
         try:
-            return request_score(client, article)
+            return request_score(client, article, max_retries)
         except Exception as exc:             # kept, so that paid replies in the group get saved first
             return exc
 
@@ -361,22 +409,27 @@ def main(argv: Sequence[str] | None = None) -> None:
     for name in ("httpx", "httpx2", "google_genai"):
         logging.getLogger(name).setLevel(logging.WARNING)
     settings = Settings.from_env()
-    parser = argparse.ArgumentParser(prog="regime-score", description="Score headlines with Gemini.")
+    parser = argparse.ArgumentParser(prog="regime-score", description="Score headlines for the test plan.")
     amount = parser.add_mutually_exclusive_group()
     amount.add_argument("--limit", type=int, default=20, help="most headlines to score (default 20)")
     amount.add_argument("--all", action="store_true", help="score every waiting headline")
-    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--gemini", action="store_true",
+                        help="use GEMINI_MODEL instead, for comparison; not part of the test plan")
+    parser.add_argument("--start", type=date.fromisoformat, default=date.fromisoformat(PLAN.test_start),
+                        help="skip headlines before this day")
     parser.add_argument("--db", type=Path, default=settings.db_path)
     args = parser.parse_args(argv)
     if args.limit < 1:
         parser.error("--limit must be at least 1")
-    if settings.gemini_model != PLAN.model:
-        raise SystemExit(f"The test plan uses {PLAN.model}. Set GEMINI_MODEL={PLAN.model} in .env.")
 
-    client = GeminiClient(settings.gemini_model, PLAN.thinking_level)
-    totals = score_all(args.db, client, date.fromisoformat(PLAN.test_start),
-                       limit=None if args.all else args.limit,
-                       embargo_minutes=PLAN.embargo_minutes, workers=args.workers)
+    client: LLMClient
+    if args.gemini:
+        client, workers, retries = GeminiClient(settings.gemini_model), 4, MAX_RETRIES
+    else:
+        client = OllamaClient(PLAN.model, PLAN.model_digest, PLAN.context_tokens, PLAN.max_output_tokens)
+        workers, retries = 1, PLAN.max_retries
+    totals = score_all(args.db, client, args.start, limit=None if args.all else args.limit,
+                       embargo_minutes=PLAN.embargo_minutes, workers=workers, max_retries=retries)
     log.info("finished: %s", totals)
 
 

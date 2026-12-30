@@ -7,7 +7,7 @@
 
 ## Research question
 
-> Does adding LLM narrative sentiment (Gemini Flash, with an optional Claude devil's advocate)
+> Does adding LLM narrative sentiment (Phi-4 run locally, with an optional devil's advocate)
 > detect regime shifts better than DMD + correlation-graph features alone, **out of sample,
 > on data the LLM could not have seen in training**?
 
@@ -20,7 +20,7 @@
              ┌────────────────────────────┼──────────────────────────────┐
              ▼                            ▼                              ▼
      dmd.py  (pure math)          llm_scout.py  (narrative)        app.py (Streamlit)
-     rolling DMD spectra          Gemini Flash scorer, cached by
+     rolling DMD spectra          Phi-4 scorer, cached by
      correlation-graph stats      sha256(model, prompt_version, article_id)
              └──────────── walk-forward evaluation (baseline vs. baseline+narrative) ──► runs
 ```
@@ -37,7 +37,7 @@
 | `uncertainty.py` | 95% ranges from block resampling | Week 3 ✅ |
 | `test_plan.py` | Frozen settings of the [test plan](docs/TEST_PLAN.md) | Week 3 ✅ |
 | `evaluate.py` | Purged expanding-window walk-forward, metrics, run logging | Week 2 ✅ |
-| `llm_scout.py` | Prompting, cache-first scoring, signal timestamps | Gemini works; Claude stubbed |
+| `llm_scout.py` | Prompting, cache-first scoring, signal timestamps | Phi-4 and Gemini work; Claude stubbed |
 | `app.py` | Dashboard: today's status, scores vs. alert thresholds, model comparison | Works; narrative overlay in Week 4 |
 
 ## Leak-free methodology
@@ -53,7 +53,7 @@
    the LLM's training-data cutoff. Otherwise the model may simply "remember" what happened.
 4. **Causal features.** A DMD or graph feature at `t` uses only returns at or before `t`.
 5. **Reproducible LLM calls.** Responses are cached under `sha256(model, prompt_version, article_id)`.
-   `GEMINI_MODEL` must be an exact model id; blank values and `latest` aliases are rejected.
+   The test plan pins Phi-4 to one exact file. `GEMINI_MODEL` must be an exact model id; blank values and `latest` aliases are rejected.
    Bumping `PROMPT_VERSION` invalidates the cache on purpose. Each experiment is logged in `runs`
    with its git SHA and config.
 6. **No secrets in git.** Keys live only in a git-ignored `.env` and are read via `os.environ`.
@@ -101,21 +101,22 @@ Then:
 ```bash
 make test         # offline test suite: no keys, no network, in-memory DuckDB
 make data         # download daily prices for the default 16-ETF universe
-make news         # download GDELT market headlines since April 2026 (several GB of traffic)
-make score        # score 20 waiting headlines with Gemini (uses your API key; LIMIT=100 for more)
+make news         # download GDELT market headlines since January 2025 (about 18 GB of traffic)
+ollama pull phi4:14b   # once: the local model that scores headlines (9 GB; needs ollama.com)
+make score        # score 20 waiting headlines on this computer, free (LIMIT=1000 for more)
 make baseline     # Hankel-DMD + correlation-graph features and shift score
 make evaluate     # walk-forward: vol-spike baseline vs. DMD scores, logged to `runs`
 make app          # Streamlit dashboard
 ```
 
-LLM keys (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`) are needed only for the Week 3 narrative layer.
-Put them in `.env`, along with a pinned `GEMINI_MODEL`; that file is git-ignored.
+LLM keys (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`) are optional: `make score-gemini` uses Gemini
+for comparison, and Phi-4 needs no key. Put them in `.env`, along with a pinned `GEMINI_MODEL`; that file is git-ignored.
 
 ## Roadmap
 
 - **Week 1:** repo hygiene, schema, ingestion, offline tests ✅
 - **Week 2:** frozen regime labels, Hankel DMD + auto rank, shift score, walk-forward harness ✅
-- **Week 3:** ← *next*: Gemini Flash scoring + Claude devil's advocate, news ingestion from feeds
+- **Week 3:** ← *next*: Phi-4 scoring + devil's advocate, news ingestion from feeds
 - **Week 4:** walk-forward evaluation harness, dashboard, write-up
 
 ## News data

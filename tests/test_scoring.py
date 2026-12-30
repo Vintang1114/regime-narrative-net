@@ -1,4 +1,4 @@
-"""Gemini scoring, end to end, with canned replies. Nothing here reaches the network."""
+"""Headline scoring, end to end, with canned replies. Nothing here reaches the network."""
 
 import json
 from datetime import date, datetime
@@ -128,11 +128,66 @@ def test_old_database_gains_the_version_column(tmp_path):
     con.close()
 
 
-@pytest.mark.parametrize("model", ["", "gemini-3.6-flash"])
-def test_command_refuses_a_model_the_plan_does_not_name(monkeypatch, path, model):
-    monkeypatch.setenv("GEMINI_MODEL", model)
-    with pytest.raises(SystemExit, match=PLAN.model):
+# ------------------------------------------------------------- Phi-4 through Ollama
+
+
+def _fake_ollama(monkeypatch, digest=PLAN.model_digest, text=GOOD):
+    sent = []
+
+    def reply(path, payload=None):
+        if path == "/api/tags":
+            return {"models": [{"name": PLAN.model, "digest": digest}]}
+        sent.append(payload)
+        return {"response": text, "prompt_eval_count": 200, "eval_count": 40, "done_reason": "stop"}
+
+    monkeypatch.setattr(scout, "_ollama", reply)
+    return sent
+
+
+def test_command_scores_with_the_planned_model_and_settings(monkeypatch, path):
+    sent = _fake_ollama(monkeypatch)
+    scout.main(["--db", str(path), "--all"])         # no API key is set in tests
+    assert _rows(path, "SELECT DISTINCT model, model_version FROM llm_cache") == [
+        (PLAN.model, f"{PLAN.model}@{PLAN.model_digest}")]
+    assert _rows(path, "SELECT available_at FROM sentiment_signals WHERE article_id = 'a0'") == [
+        (datetime(2026, 4, 1, 12, PLAN.embargo_minutes),)]
+    assert len(sent) == 3 and sent[0]["options"] == {
+        "temperature": PLAN.temperature, "seed": PLAN.seed, "num_ctx": PLAN.context_tokens,
+        "num_predict": PLAN.max_output_tokens}
+    assert "sentiment" in sent[0]["format"]["required"] and "Headline 0" in sent[0]["prompt"]
+
+
+def test_replaced_model_file_stops_before_scoring(monkeypatch, path):
+    sent = _fake_ollama(monkeypatch, digest="0" * 64)
+    with pytest.raises(scout.ModelVersionError, match="test plan"):
         scout.main(["--db", str(path)])
+    assert not sent and not _rows(path, "SELECT * FROM llm_cache")
+
+
+def test_phi4_gets_one_try_per_headline(monkeypatch, path):
+    sent = _fake_ollama(monkeypatch, text="{")
+    scout.main(["--db", str(path), "--limit", "1"])
+    assert len(sent) == 1 and _rows(path, "SELECT attempts FROM llm_failures") == [(1,)]
+
+
+def test_ollama_problems_are_explained(monkeypatch):
+    client = scout.OllamaClient("other:1b", "x", 10, 10)
+    _fake_ollama(monkeypatch)
+    with pytest.raises(scout.ModelVersionError, match="ollama pull other:1b"):
+        client.complete("x")
+
+    def down(path, payload=None):
+        raise OSError("refused")
+
+    monkeypatch.setattr(scout, "_ollama", down)
+    with pytest.raises(ConnectionError, match="Open the Ollama app"):
+        client.complete("x")
+
+
+def test_gemini_command_needs_a_pinned_model(monkeypatch, path):
+    monkeypatch.setenv("GEMINI_MODEL", "")
+    with pytest.raises(ValueError, match="GEMINI_MODEL"):
+        scout.main(["--gemini", "--db", str(path)])
 
 
 # ------------------------------------------------------------- the real SDK, with a fake network
@@ -144,7 +199,7 @@ def _gemini(monkeypatch, handler):
 
     monkeypatch.setenv("GEMINI_API_KEY", "dummy-not-a-real-key")
     http = httpx.Client(transport=httpx.MockTransport(handler))
-    return httpx, scout.GeminiClient(MODEL, PLAN.thinking_level, http_client=http)
+    return httpx, scout.GeminiClient(MODEL, http_client=http)
 
 
 def test_gemini_request_and_reply(monkeypatch, path):
@@ -170,7 +225,7 @@ def test_gemini_request_and_reply(monkeypatch, path):
     assert config["responseMimeType"] == "application/json"
     assert config["responseJsonSchema"]["required"] == [
         "sentiment", "confidence", "regime_relevance", "narrative"]
-    assert config["maxOutputTokens"] == PLAN.max_output_tokens and "temperature" not in config
+    assert config["maxOutputTokens"] == scout.MAX_OUTPUT_TOKENS and "temperature" not in config
 
 
 def test_gemini_blocked_prompt_is_an_empty_reply(monkeypatch):
