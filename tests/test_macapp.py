@@ -103,3 +103,76 @@ def test_build_mac_app_bundle(tmp_path):
     assert info["CFBundleExecutable"] == "RegimeDashboard"
     icns = app / "Resources" / "AppIcon.icns"
     assert icns.stat().st_size > 10_000 and icns.read_bytes()[:4] == b"icns"
+
+
+class _FakeWindow:
+    def __init__(self):
+        self.calls = []
+
+    def set_title(self, title):
+        self.calls.append(("title", title))
+
+    def load_url(self, url):
+        self.calls.append(("load", url))
+
+
+def _fake_run(code, calls):
+    def run(cmd, check=False):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, code)
+    return run
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_refresh_data_runs_ingest_then_reloads(code):
+    from regime_net import macapp
+
+    window, cmds = _FakeWindow(), []
+    actions = macapp.MenuActions(window, "http://127.0.0.1:9999", run=_fake_run(code, cmds))
+    actions.refresh_data()
+    assert cmds == [macapp.ingest_cmd()]
+    assert cmds[0][1:] == ["-m", "regime_net.ingest", "prices", "--yfinance"]
+    assert window.calls[0] == ("title", "Regime Dashboard — refreshing data…")
+    assert window.calls[-1] == ("load", "http://127.0.0.1:9999")
+    final = window.calls[-2][1]
+    assert (final == "Regime Dashboard") == (code == 0) and (code == 0 or "failed" in final)
+
+
+def test_refresh_is_ignored_while_one_runs():
+    from regime_net import macapp
+
+    window, cmds = _FakeWindow(), []
+    actions = macapp.MenuActions(window, "http://x", run=_fake_run(0, cmds))
+    actions._refreshing.acquire()
+    actions.refresh_data()
+    assert cmds == [] and window.calls == []
+
+
+def test_reload_and_open_data_folder(tmp_path, monkeypatch):
+    from regime_net import macapp
+
+    monkeypatch.setenv("REGIME_DB_PATH", str(tmp_path / "sub" / "x.duckdb"))
+    (tmp_path / "sub").mkdir()
+    window, cmds = _FakeWindow(), []
+    actions = macapp.MenuActions(window, "http://x", run=_fake_run(0, cmds))
+    actions.reload()
+    actions.open_data_folder()
+    assert window.calls == [("load", "http://x")]
+    assert cmds == [["open", str((tmp_path / "sub").resolve())]]
+    monkeypatch.setenv("REGIME_DB_PATH", str(tmp_path / "missing" / "x.duckdb"))
+    assert macapp.data_folder() == Path.cwd()
+
+
+def test_menu_has_the_three_items():
+    pytest.importorskip("webview")
+    from webview.menu import Menu, MenuAction, MenuSeparator
+
+    from regime_net import macapp
+
+    actions = macapp.MenuActions(_FakeWindow(), "http://x", run=_fake_run(0, []))
+    (menu,) = macapp.build_menu(actions)
+    assert isinstance(menu, Menu) and menu.title == macapp.MENU_TITLE
+    items = [i.title for i in menu.items if isinstance(i, MenuAction)]
+    assert items == ["Refresh data", "Reload", "Open data folder"]
+    assert any(isinstance(i, MenuSeparator) for i in menu.items)
+    assert set(macapp.SHORTCUTS) <= set(items) and macapp.SHORTCUTS["Reload"] == "r"

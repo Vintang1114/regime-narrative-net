@@ -12,7 +12,7 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from regime_net import app, db, evaluate, gdelt, labels, narrative
+from regime_net import app, db, evaluate, gdelt, incremental, labels, narrative
 from regime_net.holdout import DEFAULT_END
 from regime_net.test_plan import PLAN
 
@@ -445,8 +445,8 @@ def test_plugin_tab_goes_before_runs_tab(monkeypatch):
     fake = _fake_plugin([])
     _patch_registry(monkeypatch, [types.SimpleNamespace(name="fake", load=lambda: fake)])
     assert app.load_plugin() is fake
-    assert app.tab_labels(fake) == ["Overview", "Warning models", "Volatility", "News test",
-                                    "Plugin tab", "Runs & data"]
+    assert app.tab_labels(fake) == ["Overview", "Warning models", "Research findings", "Volatility",
+                                    "News test", "Plugin tab", "Runs & data"]
 
 
 def test_plugin_tab_shown_in_app(run_app, synthetic_returns, tmp_path, monkeypatch):
@@ -532,3 +532,97 @@ def test_history_tables_ignore_days_after_cut(run_app, synthetic_returns, tmp_pa
     # The dashboard shows the three scored models; evaluate also reports the vol_spike_persist3 variant.
     pd.testing.assert_frame_equal(short["episodes"], evaluated["episodes"][short["episodes"].columns])
     pd.testing.assert_frame_equal(short["regimes"], evaluated["regimes"][short["regimes"].columns])
+
+
+# --------------------------------------------------------------------------- Today summary
+
+
+def test_today_summary_counts_alerts_on_latest_date():
+    idx = pd.date_range("2024-01-01", periods=3)
+    on = pd.DataFrame({"score": 2.0, "threshold": 1.0, "alert": True}, index=idx)
+    off = on.assign(alert=False)
+    preds = {"vol_spike_20d": on, evaluate.PERSIST_MODEL: off, "hankel_dmd_shift": on,
+             "dmd_recon_error": off}
+    s = app.today_summary(pd.Timestamp("2024-01-03"), preds, date(2024, 1, 8))
+    assert list(s["status"]) == list(evaluate.REPORTED)
+    assert s["n_warning"] == 2 and s["days_behind"] == 5
+    assert app.today_line(s) == "2 of 4 models warning."
+    assert app.behind_words(5) == "Data is 5 days behind today."
+    assert app.behind_words(0).endswith("up to date.")
+    stale = {**preds, "dmd_recon_error": off.iloc[:2]}       # no score on the latest date
+    s = app.today_summary(pd.Timestamp("2024-01-03"), stale, date(2024, 1, 3))
+    assert s["status"]["dmd_recon_error"] is None
+    assert app.today_line(s) == "2 of 3 scored models warning (1 not scored for this date)."
+    assert app.today_line(app.today_summary(None, preds, date(2024, 1, 3))).startswith("No model")
+
+
+def test_app_shows_today_summary_above_tabs(run_app, synthetic_returns, tmp_path):
+    at = _seeded_app(run_app, synthetic_returns, tmp_path)
+    con = db.connect(tmp_path / "test.duckdb", read_only=True)
+    last = db.fetch_one(con, "SELECT max(ts) FROM prices WHERE symbol = 'SPY'")[0]
+    con.close()
+    top = at.main.children[1]          # after the title, before the tabs
+    texts = " ".join(m.value for m in top.markdown)
+    assert "**Today**" in texts and f"{pd.Timestamp(last):%d %B %Y}" in texts
+    behind = (date.today() - pd.Timestamp(last).date()).days
+    assert f"Data is {behind} days behind today." in texts
+    assert [m.label for m in top.metric] == list(app.REPORTED_NAMES.values())
+    assert all(m.value in {"Alert", "No alert"} for m in top.metric)
+    n = sum(m.value == "Alert" for m in top.metric)
+    assert f"{n} of 4 models warning." in texts
+
+
+# --------------------------------------------------------------------------- Research findings
+
+
+def test_findings_sentences_follow_the_numbers():
+    base = {"n_days": 1200, "auc_diff": 0.01}
+    assert "includes zero" in app.dmd_finding({**base, "auc_diff_lo": -0.02, "auc_diff_hi": 0.04})
+    up = app.dmd_finding({**base, "auc_diff_lo": 0.002, "auc_diff_hi": 0.04})
+    assert "above zero" in up and "+0.010" in up and "1,200 days" in up
+    assert "worse" in app.dmd_finding({**base, "auc_diff": -0.03, "auc_diff_lo": -0.05, "auc_diff_hi": -0.01})
+    assert app.dmd_finding({"n_days": 0}).startswith("Not enough")
+    m = {"alert_rate": 0.10, "precision": 0.20, "auc_gain": 0.0, "auc_gain_lo": 0.0, "auc_gain_hi": 0.0}
+    p = {"alert_rate": 0.06, "precision": 0.25, "auc_gain": -0.01, "auc_gain_lo": -0.03, "auc_gain_hi": 0.01}
+    text = app.persistence_finding({"vol_spike_20d": m, evaluate.PERSIST_MODEL: p})
+    assert "10.0% to 6.0%" in text and "20.0% to 25.0%" in text and "no clear difference" in text
+    text = app.persistence_finding({"vol_spike_20d": m, evaluate.PERSIST_MODEL: {**p, "auc_gain_lo": 0.01}})
+    assert "ranking improved" in text
+    assert app.persistence_finding(None).startswith("Not enough")
+
+
+def test_findings_tab_matches_incremental_and_ignores_holdout(run_app, synthetic_returns, tmp_path):
+    rets = synthetic_returns(n=1900, crash_at=800)
+    rets.index = pd.bdate_range("2019-01-01", periods=len(rets), name="ts")
+    assert rets.index[-1] > pd.Timestamp(DEFAULT_END)
+    _write_prices(tmp_path / "test.duckdb", rets)
+    at = run_app()
+    assert not at.exception
+    tab = at.tabs[app.TABS.index("Research findings")]
+    con = db.connect(tmp_path / "test.duckdb", read_only=True)
+    loaded = db.load_log_returns(con)
+    con.close()
+    inc = incremental.run_incremental(loaded.loc[: pd.Timestamp(DEFAULT_END)])
+    texts = [m.value for m in tab.markdown]
+    assert app.dmd_finding(inc) in texts
+    assert [m.value for m in tab.metric] == [f"{inc['auc_A']:.3f}", f"{inc['auc_B']:.3f}",
+                                             app._signed(inc["auc_diff"])]
+    assert any(DEFAULT_END.isoformat() in c.value for c in tab.caption)
+
+    con = db.connect()
+    evaluated = evaluate.run_evaluation(con, loaded)
+    con.close()
+    persist = {n: evaluated[n] for n in ("vol_spike_20d", evaluate.PERSIST_MODEL)}
+    assert app.persistence_finding(persist) in texts
+    table = tab.dataframe[0].value
+    assert list(table.index) == ["Volatility spike", app.PERSIST_NAME]
+    pd.testing.assert_frame_equal(table, app.persistence_table(persist))
+
+
+def test_findings_empty_state():
+    def script():
+        from regime_net import app
+        app.show_findings(None)
+
+    at = AppTest.from_function(script).run()
+    assert not at.exception and "no SPY prices" in at.info[0].value

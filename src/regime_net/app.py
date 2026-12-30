@@ -18,7 +18,7 @@ import duckdb
 import pandas as pd
 import streamlit as st
 
-from regime_net import db, evaluate, gdelt, labels, narrative, volatility
+from regime_net import db, evaluate, gdelt, incremental, labels, narrative, volatility
 from regime_net.config import Settings
 from regime_net.holdout import DEFAULT_END
 from regime_net.test_plan import PLAN, TestPlan
@@ -35,6 +35,9 @@ FORECAST_NAMES = {
     "vol_har+dmd_recon_error": "Baseline + DMD fit error",
 }
 PERIODS = {"1 year": 1, "3 years": 3, "All": None}
+PERSIST_NAME = f"Volatility spike, {evaluate.PERSIST_K} days in a row"
+# Every warning model evaluate reports, in its order, for the Today summary.
+REPORTED_NAMES = {name: MODEL_NAMES.get(name, PERSIST_NAME) for name in evaluate.REPORTED}
 
 
 # The Runs & data tab reads timestamps and counts only. Narrative and news runs show their kind, status
@@ -105,11 +108,195 @@ def load_analysis(
             metrics[name] = evaluate.score_predictions(preds[name], lab["onset"], spec.horizon)
     if len(metrics) == len(preds):
         evaluate.add_ranges(preds, metrics)
+    extra = {evaluate.PERSIST_MODEL: persist_preds(returns[spec.reference_symbol], preds, cfg)}
     vol = volatility.evaluate_signals(
         returns, volatility.dmd_signals(scores), volatility.vol_config(cfg), spec.reference_symbol
     )
     return {"labels": lab, "preds": preds, "metrics": metrics, "runs": runs, "vol": vol,
-            "fresh": fresh, **history_tables(returns, cfg, spec, lab, preds)}
+            "fresh": fresh, "extra_preds": extra, **history_tables(returns, cfg, spec, lab, preds)}
+
+
+def persist_preds(ref: pd.Series, preds: dict[str, pd.DataFrame],
+                  cfg: evaluate.WalkForwardConfig) -> pd.DataFrame:
+    """``vol_spike_persist3`` predictions built from the tab's ``vol_spike_20d`` walk-forward."""
+    base = preds.get(evaluate.PERSIST_BASE)
+    if base is None or base.empty:
+        return pd.DataFrame(columns=["score", "threshold", "alert"])
+    raw = evaluate.vol_spike_score(ref, cfg.vol_window, cfg.score_lookback, cfg.score_min_periods)
+    try:
+        return evaluate.persistence_predictions(raw, base)
+    except ValueError:
+        return base.iloc[:0]
+
+
+def today_summary(last_price: Any, preds: dict[str, pd.DataFrame], today: date) -> dict[str, Any]:
+    """Each reported model's alert on the latest price date, and how far behind ``today`` that is.
+
+    A model has ``None`` when it has no score for that exact date.
+    """
+    as_of = None if last_price is None or pd.isna(last_price) else pd.Timestamp(last_price).normalize()
+    status: dict[str, bool | None] = {}
+    for name in evaluate.REPORTED:
+        p = preds.get(name)
+        ok = as_of is not None and p is not None and len(p) and p.index[-1] == as_of
+        status[name] = bool(p["alert"].iloc[-1]) if ok else None
+    scored = [v for v in status.values() if v is not None]
+    return {"as_of": as_of, "status": status, "n_warning": sum(scored), "n_scored": len(scored),
+            "days_behind": None if as_of is None else (today - as_of.date()).days}
+
+
+def today_line(s: dict[str, Any]) -> str:
+    """One plain sentence: how many models are warning, e.g. ``2 of 4 models warning``."""
+    n, total = s["n_warning"], len(s["status"])
+    if not s["n_scored"]:
+        return "No model has a score for the latest date yet."
+    line = f"{n} of {total} models warning" if s["n_scored"] == total else \
+        f"{n} of {s['n_scored']} scored models warning ({total - s['n_scored']} not scored for this date)"
+    return line + "."
+
+
+def behind_words(days: int | None) -> str:
+    if days is None:
+        return "No price data yet."
+    if days <= 0:
+        return "Data is up to date."
+    return f"Data is {days} day{'s' if days != 1 else ''} behind today."
+
+
+def show_today(s: dict[str, Any]) -> None:
+    """The read-only summary at the top of the page, from the cached analysis."""
+    with st.container(border=True):
+        when = "no data" if s["as_of"] is None else f"{s['as_of']:%d %B %Y}"
+        st.markdown(f"**Today** · latest data {when} · {behind_words(s['days_behind'])}")
+        cols = st.columns(len(s["status"]))
+        for col, (name, alert) in zip(cols, s["status"].items(), strict=True):
+            value = "No score" if alert is None else ("Alert" if alert else "No alert")
+            col.metric(REPORTED_NAMES[name], value)
+        st.markdown(f"**{today_line(s)}** Research signals only, not trading advice.")
+
+
+# --------------------------------------------------------------------------- research findings
+
+
+@st.cache_data(show_spinner="Computing research findings…", max_entries=4)
+def load_findings(db_path: str, modified: float, universe: tuple[str, ...],
+                  test_start: date | None, end: date = DEFAULT_END) -> dict[str, Any] | None:
+    """The DMD-over-vol comparison and the persistence variant, on days up to ``end`` only.
+
+    Uses the logged settings (60-day DMD window), never the sidebar's, so the findings can't be tuned.
+    """
+    spec = labels.FROZEN_SPEC
+    cfg = evaluate.WalkForwardConfig(test_start=test_start)
+    con = db.connect(db_path, read_only=True)
+    try:
+        returns = db.load_log_returns(con, universe)
+    finally:
+        con.close()
+    returns = returns.loc[returns.index <= pd.Timestamp(end)]
+    if returns.empty or spec.reference_symbol not in returns:
+        return None
+    inc = incremental.run_incremental(returns, cfg, spec, end=end)
+    inc = {k: v for k, v in inc.items() if k not in ("preds", "folds")}
+    lab = labels.build_labels(returns[spec.reference_symbol], spec)
+    score = evaluate.model_scores(returns, cfg, spec.reference_symbol)[evaluate.PERSIST_BASE]
+    base, _ = evaluate.walk_forward(score, lab["target"], spec.horizon, cfg.min_train, cfg.step,
+                                    cfg.test_start)
+    persist = None
+    if not base.empty:
+        preds = {evaluate.PERSIST_BASE: base,
+                 evaluate.PERSIST_MODEL: persist_preds(returns[spec.reference_symbol],
+                                                       {evaluate.PERSIST_BASE: base}, cfg)}
+        if len(preds[evaluate.PERSIST_MODEL]) == len(base):
+            persist = {name: evaluate.score_predictions(p, lab["onset"], spec.horizon)
+                       for name, p in preds.items()}
+            evaluate.add_ranges(preds, persist)
+    return {"incremental": inc, "persistence": persist, "end": end}
+
+
+def _signed(x: float) -> str:
+    return f"{x:+.3f}".replace("-", "−")
+
+
+def dmd_finding(r: dict[str, Any]) -> str:
+    """Plain-English sentence for the DMD-over-vol comparison, from its numbers."""
+    keys = ("auc_diff", "auc_diff_lo", "auc_diff_hi")
+    if not r.get("n_days") or not all(pd.notna(r.get(k)) for k in keys):
+        return "Not enough out-of-sample history to compare the two models yet."
+    lo, hi = r["auc_diff_lo"], r["auc_diff_hi"]
+    head = (f"Adding the DMD shift score to the volatility spike score changed out-of-sample AUC by "
+            f"{_signed(r['auc_diff'])} (95% range {_signed(lo)} to {_signed(hi)}), over "
+            f"{r['n_days']:,} days.")
+    if lo > 0:
+        return f"{head} The whole range is above zero, so DMD adds warning value on top of volatility."
+    if hi < 0:
+        return f"{head} The whole range is below zero, so adding DMD made the warnings worse."
+    return f"{head} The range includes zero, so there is no clear evidence that DMD adds warning value."
+
+
+def persistence_finding(m: dict[str, dict[str, Any]] | None) -> str:
+    """Plain-English sentence for the 3-days-in-a-row variant against ``vol_spike_20d``, from its numbers."""
+    if not m:
+        return "Not enough out-of-sample history to score the 3-days-in-a-row variant yet."
+    b, p = m[evaluate.PERSIST_BASE], m[evaluate.PERSIST_MODEL]
+    k = evaluate.PERSIST_K
+    parts = [f"Requiring the volatility alert on {k} days in a row changed alert days from "
+             f"{b['alert_rate']:.1%} to {p['alert_rate']:.1%} of days."]
+    if pd.notna(b["precision"]) and pd.notna(p["precision"]):
+        parts.append(f"Alert days followed by a shift went from {b['precision']:.1%} to "
+                     f"{p['precision']:.1%}.")
+    lo, hi = p.get("auc_gain_lo"), p.get("auc_gain_hi")
+    if pd.notna(lo) and pd.notna(hi):
+        if lo > 0:
+            verdict = "so ranking improved"
+        elif hi < 0:
+            verdict = "so ranking got worse"
+        else:
+            verdict = "so there is no clear difference in ranking"
+        parts.append(f"AUC changed by {_signed(p['auc_gain'])} (95% range {_signed(lo)} to "
+                     f"{_signed(hi)}), {verdict}.")
+    return " ".join(parts)
+
+
+def persistence_table(m: dict[str, dict[str, Any]]) -> pd.DataFrame:
+    names = {evaluate.PERSIST_BASE: MODEL_NAMES[evaluate.PERSIST_BASE], evaluate.PERSIST_MODEL: PERSIST_NAME}
+
+    def rng(x: dict[str, Any], key: str, fmt: str) -> str:
+        if pd.isna(x.get(key)):
+            return "–"
+        return f"{x[key]:{fmt}} ({x[key + '_lo']:{fmt}} to {x[key + '_hi']:{fmt}})"
+
+    return pd.DataFrame({names[n]: {
+        "AUC (0.5 = chance)": rng(x, "auc", ".2f"),
+        "Alert days followed by a shift": rng(x, "precision", ".1%"),
+        "Days with an alert": f"{x['alert_rate']:.1%}",
+        "Shifts caught": f"{x['event_recall'] * x['n_events']:.0f} of {x['n_events']}"
+                         if x["n_events"] else "none in period",
+    } for n, x in m.items()}).T.rename_axis("Model")
+
+
+def show_findings(f: dict[str, Any] | None) -> None:
+    if f is None:
+        st.info("The database has no SPY prices up to the cut-off date yet.")
+        return
+    st.caption(f"Pre-declared in `docs/HOLDOUT_LOG.md` and run on days up to {f['end'].isoformat()} only, "
+               "with the logged settings (60-day DMD window); the sidebar does not change them.")
+    st.subheader("Does DMD add warning value on top of volatility?")
+    inc = f["incremental"]
+    st.markdown(dmd_finding(inc))
+    if inc.get("n_days") and pd.notna(inc.get("auc_diff")):
+        cols = st.columns(3)
+        for col, (key, label) in zip(cols, [("auc_A", "Volatility only (A)"),
+                                            ("auc_B", "Volatility + DMD (B)"),
+                                            ("auc_diff", "B − A")], strict=True):
+            col.metric(label, f"{inc[key]:.3f}" if key != "auc_diff" else _signed(inc[key]), border=True,
+                       help=f"95% range {inc[key + '_lo']:.3f} to {inc[key + '_hi']:.3f}")
+        st.caption("Logistic regressions fitted inside the same purged walk-forward folds. "
+                   "DMD adds value only if the whole B − A range is above zero.")
+    st.subheader(f"Does waiting for {evaluate.PERSIST_K} days in a row help the volatility alert?")
+    st.markdown(persistence_finding(f["persistence"]))
+    if f["persistence"]:
+        st.dataframe(persistence_table(f["persistence"]))
+        st.caption("Same thresholds as the volatility spike model; brackets show 95% ranges.")
 
 
 def history_tables(
@@ -326,7 +513,8 @@ MODEL_HELP = {
                         "is compared with the past year.",
     "dmd_recon_error": "How unusual today's DMD fit error is compared with the past year.",
 }
-RESEARCH_TABS = ["Overview", "Warning models", "Volatility", "News test", "Runs & data"]
+RESEARCH_TABS = ["Overview", "Warning models", "Research findings", "Volatility", "News test",
+                 "Runs & data"]
 log = logging.getLogger(__name__)
 PLUGIN_GROUP = "regime_net.dashboard_tabs"   # installed packages may register an extra tab here
 
@@ -609,7 +797,9 @@ def main() -> None:
     shown = lab.loc[start:]
     spans = stress_spans(shown["stress"])
     spec = labels.FROZEN_SPEC
-    overview, warnings, vol, news, *plugin_tab, runs = st.tabs(TABS)
+    show_today(today_summary(result["fresh"]["last_price"], {**preds, **result["extra_preds"]},
+                             date.today()))
+    overview, warnings, findings, vol, news, *plugin_tab, runs = st.tabs(TABS)
 
     with overview:
         st.markdown("This dashboard tracks whether the market is calm or under stress, and whether "
@@ -637,6 +827,17 @@ def main() -> None:
                 st.altair_chart(_line_chart(p.loc[start:, ["score", "threshold"]], spans,
                                             "score", "Score", ".2f", "threshold", height=200))
         show_history(result)
+
+    with findings:
+        st.markdown("Two pre-declared research questions, answered from the data in this database.")
+        try:
+            show_findings(load_findings(str(path), path.stat().st_mtime, settings.universe,
+                                        settings.eval_start))
+        except duckdb.IOException as exc:
+            if db_is_busy(exc):
+                show_db_busy("retry_findings")
+            else:
+                st.warning("The database is in use by another command. Reload this page when it finishes.")
 
     with vol:
         st.subheader("Predicting SPY volatility over the next 20 days")
