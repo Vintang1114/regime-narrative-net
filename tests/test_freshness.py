@@ -153,3 +153,100 @@ def test_cli_alert_uses_db_and_home(tmp_path, monkeypatch, capsys):
 def test_exit_file_is_where_the_launchagent_writes_it(tmp_path):
     script = launchagent.refresh_command(tmp_path / "venv", tmp_path / "home")
     assert f"echo $? > {freshness.exit_file(tmp_path / 'home')};" in script
+
+
+# --- installed health checks (regime_net.health_checks entry points), faked here ---------------------------
+
+def _ep(name, fn):
+    import types
+    return types.SimpleNamespace(name=name, load=lambda: fn)
+
+
+def _boom(_db_path):
+    raise RuntimeError("secret detail")
+
+
+def _install_checks(monkeypatch, eps):
+    real = freshness.importlib.metadata.entry_points
+
+    def fake(**kw):
+        return eps if kw.get("group") == freshness.HEALTH_CHECK_GROUP else real(**kw)
+    monkeypatch.setattr(freshness.importlib.metadata, "entry_points", fake)
+
+
+def test_no_installed_checks_give_no_rows(tmp_path):
+    assert freshness.plugin_rows(tmp_path / "r.duckdb") == []
+    assert freshness.alert_health_checks(tmp_path / "r.duckdb", date(2026, 12, 30), FakeSend()) == []
+
+
+def test_plugin_rows_ok_failing_and_raising(tmp_path, monkeypatch):
+    seen = []
+    def good(db_path):
+        seen.append(db_path)
+        return [(True, "Good thing is fine.")]
+    _install_checks(monkeypatch, [
+        _ep("good", good),
+        _ep("bad", lambda _p: [(False, "Bad thing is behind.")]),
+        _ep("raises", _boom),
+        _ep("wrong", lambda _p: "not a list"),
+    ])
+    path = tmp_path / "r.duckdb"
+    assert freshness.plugin_rows(path) == [
+        (True, "Good thing is fine."), (False, "Bad thing is behind."),
+        (False, "raises check failed: RuntimeError"), (False, "wrong check failed: TypeError")]
+    assert seen == [str(path)]
+
+
+def test_check_that_cannot_load_fails_closed(tmp_path, monkeypatch):
+    import types
+
+    def load():
+        raise ImportError("gone")
+    _install_checks(monkeypatch, [types.SimpleNamespace(name="missing", load=load)])
+    assert freshness.plugin_rows(tmp_path / "r.duckdb") == [(False, "missing check failed: ImportError")]
+
+
+def test_health_check_alerts_once_per_day_per_problem(tmp_path, monkeypatch):
+    _install_checks(monkeypatch, [_ep("good", lambda _p: [(True, "fine")]),
+                                  _ep("bad", lambda _p: [(False, "Bad thing is behind.")]),
+                                  _ep("raises", _boom)])
+    path, send = tmp_path / "r.duckdb", FakeSend()
+    msgs = freshness.alert_health_checks(path, date(2026, 12, 30), send)
+    assert msgs == ["Bad thing is behind.", "raises check failed: RuntimeError"]
+    assert send.calls == [(freshness.TITLE, m) for m in msgs]
+    assert freshness.alert_health_checks(path, date(2026, 12, 30), send) == []
+    assert len(send.calls) == 2
+    assert (tmp_path / freshness.HEALTH_STATE_FILE).exists()
+    assert not freshness.state_path(path).exists()   # the freshness state is left alone
+    assert len(freshness.alert_health_checks(path, date(2026, 12, 31), send)) == 2   # a new day alerts again
+
+
+def test_failed_health_check_send_is_retried(tmp_path, monkeypatch):
+    _install_checks(monkeypatch, [_ep("bad", lambda _p: [(False, "behind")])])
+    path, send = tmp_path / "r.duckdb", FakeSend(ok=False)
+    assert freshness.alert_health_checks(path, date(2026, 12, 30), send) == []
+    assert freshness.alert_health_checks(path, date(2026, 12, 30), send) == []
+    assert len(send.calls) == 2 and not (tmp_path / freshness.HEALTH_STATE_FILE).exists()
+
+
+def test_health_check_alert_is_independent_of_freshness_alert(tmp_path, monkeypatch):
+    home, send = tmp_path / "home", FakeSend()
+    path = _db(tmp_path / "r.duckdb", ["2026-12-01"])
+    _install_checks(monkeypatch, [_ep("bad", lambda _p: [(False, "behind")])])
+    assert freshness.check_and_alert(path, date(2026, 12, 29), home, sender=send)
+    assert freshness.alert_health_checks(path, date(2026, 12, 29), send) == ["behind"]
+    assert len(send.calls) == 2
+
+
+def test_cli_alert_runs_health_checks(tmp_path, monkeypatch, capsys):
+    home, send = tmp_path / "home", FakeSend()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(freshness.notify, "send", send)
+    _exit(home, 0)
+    path = _db(tmp_path / "r.duckdb", [date.today().isoformat()])
+    _install_checks(monkeypatch, [_ep("bad", lambda _p: [(False, "Something is behind.")])])
+    freshness.main(["--db", str(path)])
+    assert "NOT OK: Something is behind." in capsys.readouterr().out and not send.calls
+    freshness.main(["--db", str(path), "--alert"])
+    assert "Health check alert: Something is behind." in capsys.readouterr().out
+    assert send.calls == [(freshness.TITLE, "Something is behind.")]

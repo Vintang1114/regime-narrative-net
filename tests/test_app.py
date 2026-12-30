@@ -962,3 +962,12 @@ def test_health_tab_in_app(run_app, synthetic_returns, tmp_path, monkeypatch):
     assert any(r.startswith("✅") and "installed and runs weekdays at 18:30" in r for r in rows)
     assert any(r.startswith("✅") and "finished without errors" in r for r in rows)
     assert any(r.startswith("⚠️") and "trading days behind" in r for r in rows)   # old synthetic prices
+
+
+def test_health_tab_shows_installed_health_checks(run_app, synthetic_returns, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(freshness, "plugin_rows",
+                        lambda _db: [(True, "PLUGIN-OK-ROW"), (False, "PLUGIN-BAD-ROW")])
+    at = _seeded_app(run_app, synthetic_returns, tmp_path)
+    rows = [m.value for m in at.tabs[app.TABS.index("Health")].markdown]
+    assert rows[-2:] == ["✅ PLUGIN-OK-ROW", "⚠️ PLUGIN-BAD-ROW"]

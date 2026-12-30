@@ -91,7 +91,7 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `macapp.py` | Native Mac window for the dashboard | ✅ |
 | `launchagent.py` | Opt-in weekday price refresh on a Mac | ✅ |
 | `backup.py` | Database backup after each price refresh (newest 7), and restore | ✅ |
-| `freshness.py` | Missed-refresh check: Mac alert when prices are stale or the refresh failed; Health tab | ✅ |
+| `freshness.py` | Missed-refresh check: Mac alert when prices are stale, the refresh failed or an add-on health check is not ok; Health tab | ✅ |
 
 ### Backups
 
@@ -213,6 +213,12 @@ The ingest reads `.env` itself, so `REGIME_NOTIFY` and `REGIME_POST_INGEST` work
 paths only, no keys. Output goes to `~/Library/Logs/regime-narrative-net/daily-refresh.log`.
 `make mac-app` never installs it; `make daily-refresh-uninstall` removes it. A Mac that is asleep at
 18:30 runs it when it wakes. Moved the repo? Run the install again.
+
+**Extra health checks (for add-on packages):** an installed package can register a check in the
+`regime_net.health_checks` entry-point group: a callable `check(db_path)` that returns a list of
+`(ok, text)` rows. The Health tab shows the rows, and `python -m regime_net.freshness --alert` sends one Mac
+notification a day for each row that is not ok (recorded in `health_checks_state.json` next to the DB).
+A check that raises shows as not ok (`<name> check failed: <ErrorType>`).
 
 LLM keys (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`) are optional: `make score-gemini` uses Gemini
 for comparison, and Phi-4 needs no key. Put them in `.env`, along with a pinned `GEMINI_MODEL`; that file is git-ignored.

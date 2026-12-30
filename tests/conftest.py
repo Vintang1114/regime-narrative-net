@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from regime_net import db, ingest
+from regime_net import db, freshness, ingest
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SECRET_VARS = ("GEMINI_API_KEY", "ANTHROPIC_API_KEY")
@@ -33,7 +33,8 @@ def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _isolated_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the owner's REGIME_* variables, ``.env`` and installed post-ingest hooks out of every test.
+    """Keep the owner's REGIME_* variables, ``.env``, installed post-ingest hooks and health checks out of
+    every test.
 
     A test that needs one of these sets it itself.
     """
@@ -44,7 +45,7 @@ def _isolated_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     real_entry_points = importlib.metadata.entry_points
 
     def _entry_points(**params):
-        if params.get("group") == ingest.POST_INGEST_GROUP:
+        if params.get("group") in (ingest.POST_INGEST_GROUP, freshness.HEALTH_CHECK_GROUP):
             return []
         return real_entry_points(**params)
 

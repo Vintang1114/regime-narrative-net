@@ -1304,7 +1304,8 @@ def show_health(db_path: Path, home: Path | None = None, today: date | None = No
     st.caption("Read-only checks. The daily refresh alerts on your Mac when prices fall more than "
                f"{freshness.MAX_BEHIND} trading days behind or the refresh fails.")
     extra = backup_row(db_path, second_dir)
-    for ok, text in health_rows(s, launchagent.plist_path(home).exists()) + ([extra] if extra else []):
+    rows = health_rows(s, launchagent.plist_path(home).exists()) + ([extra] if extra else [])
+    for ok, text in rows + freshness.plugin_rows(db_path):   # installed health checks come last
         st.markdown(f"{'✅' if ok else '⚠️'} {text}")
 
 

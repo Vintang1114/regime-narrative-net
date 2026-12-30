@@ -10,6 +10,10 @@ right after ``regime-ingest prices --yfinance``; the shell there writes the inge
 * :func:`check_and_alert` posts one Mac notification (via :func:`regime_net.notify.send`) when the data
   is more than :data:`MAX_BEHIND` trading days behind or the last refresh failed. ``freshness_state.json``
   next to the DB records the days already alerted, so at most one alert is sent per day.
+* Installed packages may add checks through the ``regime_net.health_checks`` entry-point group: each is a
+  ``check(db_path) -> list[(ok, text)]``. :func:`plugin_rows` runs them (a check that raises gives a
+  not-ok row) and the Health tab shows their rows. :func:`alert_health_checks` notifies once per day for
+  each not-ok row, recorded in ``health_checks_state.json`` next to the DB.
 
 The trading calendar is weekdays minus a fixed list of NYSE full-day holidays (:data:`NYSE_HOLIDAYS`).
 Dates outside that list's years count every weekday as a trading day.
@@ -18,6 +22,7 @@ Dates outside that list's years count every weekday as a trading day.
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import logging
 import re
 from collections.abc import Callable, Sequence
@@ -37,6 +42,8 @@ SUSPECT_WINDOW = 30     # calendar days of suspect history shown on the dashboar
 BACKUP_DIR = "backups"
 STATE_FILE = "freshness_state.json"
 TITLE = "Regime data check"
+HEALTH_CHECK_GROUP = "regime_net.health_checks"   # installed packages may register check(db_path) here
+HEALTH_STATE_FILE = "health_checks_state.json"
 
 # NYSE full-day closures. Early closes are trading days. Extend each year.
 NYSE_HOLIDAYS: frozenset[date] = frozenset(date.fromisoformat(d) for d in (
@@ -200,6 +207,66 @@ def check_and_alert(
     return msg
 
 
+def _valid_rows(result: object) -> list[tuple[bool, str]] | None:
+    if not isinstance(result, (list, tuple)):
+        return None
+    rows = []
+    for row in result:
+        if not (isinstance(row, (list, tuple)) and len(row) == 2 and isinstance(row[1], str)):
+            return None
+        rows.append((bool(row[0]), row[1]))
+    return rows
+
+
+def plugin_results(db_path: str | Path) -> list[tuple[str, bool, str]]:
+    """(check name, ok, text) for each row of each installed health check. Fails closed.
+
+    A check that cannot be loaded, raises or returns something other than a list of (ok, text) gives one
+    row ``(name, False, "<name> check failed: <ErrorType>")``.
+    """
+    out: list[tuple[str, bool, str]] = []
+    for ep in importlib.metadata.entry_points(group=HEALTH_CHECK_GROUP):
+        try:
+            rows = _valid_rows(ep.load()(str(db_path)))
+            if rows is None:
+                raise TypeError("a health check must return a list of (ok, text)")
+        except Exception as e:  # noqa: BLE001
+            log.warning("health check %s failed: %s", ep.name, e)
+            out.append((ep.name, False, f"{ep.name} check failed: {type(e).__name__}"))
+            continue
+        out.extend((ep.name, ok, text) for ok, text in rows)
+    return out
+
+
+def plugin_rows(db_path: str | Path) -> list[tuple[bool, str]]:
+    """(ok, text) rows of the installed health checks, for the Health tab."""
+    return [(ok, text) for _name, ok, text in plugin_results(db_path)]
+
+
+def alert_health_checks(
+    db_path: str | Path, today: date | None = None,
+    sender: Callable[[str, str], bool] | None = None,
+) -> list[str]:
+    """Notify once per day for each not-ok health-check row. Returns the messages sent."""
+    key_day = (today or date.today()).isoformat()
+    bad = [(name, text) for name, ok, text in plugin_results(db_path) if not ok]
+    if not bad:
+        return []
+    path = Path(db_path).resolve().parent / HEALTH_STATE_FILE
+    sent = notify.load_state(path)
+    out = []
+    for name, text in bad:
+        key = f"{key_day}|{name}|{text}"
+        if key in sent:
+            continue
+        if (sender or notify.send)(TITLE, text):   # a failed send is retried on the next run
+            sent.append(key)
+            out.append(text)
+    if out:
+        notify.save_state(path, sent)
+    return out
+
+
 def report(s: Status) -> list[str]:
     lines = [f"Latest price date: {s.latest or 'none'}"
              + ("" if s.behind is None else f" ({s.behind} trading days behind {s.today})")]
@@ -219,12 +286,17 @@ def main(argv: Sequence[str] | None = None) -> None:
                                      description=__doc__.splitlines()[0])
     parser.add_argument("--db", type=Path, default=settings.db_path)
     parser.add_argument("--alert", action="store_true",
-                        help="send a Mac notification (once a day) if data is stale or the refresh failed")
+                        help="send a Mac notification (once a day) if data is stale, the refresh failed "
+                             "or an installed health check is not ok")
     args = parser.parse_args(argv)
     print("\n".join(report(status(args.db))))
+    for ok, text in plugin_rows(args.db):
+        print(f"{'ok' if ok else 'NOT OK'}: {text}")
     if args.alert:
         msg = check_and_alert(args.db)
         print(f"Alert: {msg}" if msg else "No alert sent.")
+        for text in alert_health_checks(args.db):
+            print(f"Health check alert: {text}")
 
 
 if __name__ == "__main__":
