@@ -53,6 +53,9 @@ def _env_date(name: str) -> date | None:
     return date.fromisoformat(value) if value else None
 
 
+DEFAULT_DATA_START = date(2015, 1, 1)
+
+
 class Settings(BaseModel):
     """Immutable, validated project settings."""
 
@@ -61,7 +64,7 @@ class Settings(BaseModel):
     db_path: Path = Path("data/regime.duckdb")
     universe: tuple[str, ...] = DEFAULT_UNIVERSE
     cash_symbols: tuple[str, ...] = DEFAULT_CASH_SYMBOLS
-    data_start: date = date(2015, 1, 1)
+    data_start: date = DEFAULT_DATA_START
     eval_start: date | None = Field(
         default=None,
         description="First date of the walk-forward test set. Must be after the LLM training cutoff.",
@@ -107,7 +110,7 @@ class Settings(BaseModel):
             db_path=Path(_env("REGIME_DB_PATH", "data/regime.duckdb")),
             universe=universe,
             cash_symbols=cash_symbols,
-            data_start=_env_date("DATA_START_DATE") or date(2015, 1, 1),
+            data_start=_env_date("DATA_START_DATE") or DEFAULT_DATA_START,
             eval_start=_env_date("EVAL_START_DATE"),
             news_embargo_minutes=int(_env("NEWS_EMBARGO_MINUTES", "15")),
             gemini_model=_env("GEMINI_MODEL") or None,

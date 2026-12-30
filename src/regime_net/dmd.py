@@ -351,7 +351,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     con = db.connect(args.db)
     try:
-        returns = db.load_log_returns(con, settings.universe)
+        returns = db.load_log_returns(con, settings.universe, start=settings.data_start)
         if returns.empty:
             raise SystemExit("No prices in DB. Run `make data` first.")
         config = {"window": args.window, "delays": args.delays, "universe": settings.universe}

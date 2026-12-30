@@ -660,7 +660,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                             dmd_window=args.window, dmd_delays=args.delays)
     con = db.connect(args.db)
     try:
-        returns = db.load_log_returns(con, settings.universe)
+        returns = db.load_log_returns(con, settings.universe, start=settings.data_start)
         if returns.empty:
             raise SystemExit("No prices in DB. Run `make data` first.")
         results = run_evaluation(con, returns, cfg, end=args.end, holdout_look=args.holdout_look)

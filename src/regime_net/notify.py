@@ -21,12 +21,13 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
 
 from regime_net import db, evaluate, labels
-from regime_net.config import Settings
+from regime_net.config import DEFAULT_DATA_START, Settings
 
 log = logging.getLogger(__name__)
 
@@ -91,6 +92,7 @@ def alerts_today(
     universe: Sequence[str] | None = None,
     cfg: evaluate.WalkForwardConfig = DEFAULT_CFG,
     spec: labels.LabelSpec = labels.FROZEN_SPEC,
+    data_start: date = DEFAULT_DATA_START,
 ) -> list[ModelAlert]:
     """For each reported model, whether it alerts on the latest DB date and on the trading day before."""
     con = db.connect(db_path, read_only=True)
@@ -98,7 +100,7 @@ def alerts_today(
         row = db.fetch_one(con, "SELECT count(*) FROM prices")
         if not row or not row[0]:
             return []
-        returns = db.load_log_returns(con, universe)
+        returns = db.load_log_returns(con, universe, start=data_start)
     finally:
         con.close()
     if returns.empty or spec.reference_symbol not in returns:
@@ -194,15 +196,18 @@ def notify_new(
 
 
 def run(db_path: str | Path, universe: Sequence[str] | None = None, *, dry_run: bool = False,
-        sender: Callable[[str, str], bool] = send) -> list[str]:
+        sender: Callable[[str, str], bool] = send,
+        data_start: date = DEFAULT_DATA_START) -> list[str]:
     """Score the DB and notify about models that newly turned on. Returns the messages."""
-    return notify_new(alerts_today(db_path, universe), state_path(db_path), dry_run=dry_run, sender=sender)
+    alerts = alerts_today(db_path, universe, data_start=data_start)
+    return notify_new(alerts, state_path(db_path), dry_run=dry_run, sender=sender)
 
 
-def run_safely(db_path: str | Path, universe: Sequence[str] | None = None) -> None:
+def run_safely(db_path: str | Path, universe: Sequence[str] | None = None,
+               data_start: date = DEFAULT_DATA_START) -> None:
     """:func:`run` for the ingest hook: every error is logged, never raised."""
     try:
-        for msg in run(db_path, universe):
+        for msg in run(db_path, universe, data_start=data_start):
             log.info("notified: %s", msg)
     except Exception as e:  # noqa: BLE001 - a notification must never fail the ingest
         log.warning("notify skipped: %s", e)
@@ -217,7 +222,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if not args.db.exists():
         raise SystemExit(f"No database at {args.db}. Run `make data` first.")
-    alerts = alerts_today(args.db, settings.universe)
+    alerts = alerts_today(args.db, settings.universe, data_start=settings.data_start)
     if not alerts:
         print("No model has enough data to alert yet.")
         return

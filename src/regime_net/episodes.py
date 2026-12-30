@@ -178,7 +178,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     spec = labels.FROZEN_SPEC
     con = db.connect(args.db)
     try:
-        returns = db.load_log_returns(con, settings.universe)
+        returns = db.load_log_returns(con, settings.universe, start=settings.data_start)
         if returns.empty:
             raise SystemExit("No prices in DB. Run `make data` first.")
         config = {"idea": IDEA_ID, "walk_forward": asdict(cfg), "label_spec": asdict(spec),

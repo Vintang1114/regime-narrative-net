@@ -97,7 +97,7 @@ def test_cli_logs_one_markets_run(synthetic_returns, tmp_path, monkeypatch, caps
     rets = _rets(synthetic_returns)
     real = Settings.from_env
     monkeypatch.setattr(Settings, "from_env", classmethod(lambda cls, **_k: real(load_dotenv_file=False)))
-    monkeypatch.setattr(markets.db, "load_log_returns", lambda con, universe: rets)
+    monkeypatch.setattr(markets.db, "load_log_returns", lambda con, universe, **_: rets)
     monkeypatch.setattr(markets, "WalkForwardConfig",
                         lambda **k: evaluate.WalkForwardConfig(**{**CFG.__dict__, **k}))
     path = tmp_path / "t.duckdb"

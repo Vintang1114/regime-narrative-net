@@ -85,7 +85,7 @@ def test_cli_logs_one_run(synthetic_returns, tmp_path, monkeypatch, capsys):
     rets.index = pd.bdate_range("2019-01-01", periods=len(rets), name="ts")
     real = Settings.from_env
     monkeypatch.setattr(Settings, "from_env", classmethod(lambda cls, **_k: real(load_dotenv_file=False)))
-    monkeypatch.setattr(crossasset.db, "load_log_returns", lambda con, universe: rets)
+    monkeypatch.setattr(crossasset.db, "load_log_returns", lambda con, universe, **_: rets)
     monkeypatch.setattr(crossasset, "WalkForwardConfig",
                         lambda **k: evaluate.WalkForwardConfig(**{**CFG.__dict__, **k}))
     path = tmp_path / "t.duckdb"

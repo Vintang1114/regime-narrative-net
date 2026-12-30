@@ -30,7 +30,7 @@ from regime_net import (
     uncertainty,
     volatility,
 )
-from regime_net.config import Settings
+from regime_net.config import DEFAULT_DATA_START, Settings
 from regime_net.holdout import DEFAULT_END
 from regime_net.test_plan import PLAN, TestPlan
 
@@ -68,7 +68,7 @@ FRESH_BATCH_SQL = "SELECT max(fetched_at) FROM news_batches"
 LAST_OK_SQL = ("SELECT kind, max(started_at) AS last_ok FROM runs WHERE status = 'ok' "
                "GROUP BY kind ORDER BY kind")
 FRESH_SQL = [RECENT_RUNS_SQL, FRESH_PRICE_SQL, FRESH_NEWS_SQL, FRESH_BATCH_SQL, LAST_OK_SQL]
-CLOSE_SQL = "SELECT ts, adj_close FROM prices WHERE symbol = ? AND ts <= ? ORDER BY ts"
+CLOSE_SQL = "SELECT ts, adj_close FROM prices WHERE symbol = ? AND ts >= ? AND ts <= ? ORDER BY ts"
 TODAY_CHART_DAYS = 250
 
 
@@ -97,16 +97,17 @@ def load_freshness(con: duckdb.DuckDBPyConnection, symbol: str, runs: pd.DataFra
 
 @st.cache_data(show_spinner="Scoring models…", max_entries=8)
 def load_analysis(
-    db_path: str, modified: float, universe: tuple[str, ...], cfg: evaluate.WalkForwardConfig
+    db_path: str, modified: float, universe: tuple[str, ...], cfg: evaluate.WalkForwardConfig,
+    data_start: date = DEFAULT_DATA_START,
 ) -> dict[str, Any] | None:
     """Labels, out-of-sample predictions and metrics. ``modified`` refreshes the cache on new data."""
     spec = labels.FROZEN_SPEC
     con = db.connect(db_path, read_only=True)
     try:
-        returns = db.load_log_returns(con, universe)
+        returns = db.load_log_returns(con, universe, start=data_start)
         runs = con.execute(RECENT_RUNS_SQL).df()
         fresh = load_freshness(con, spec.reference_symbol, runs)
-        close = load_close(con, spec.reference_symbol)
+        close = load_close(con, spec.reference_symbol, start=data_start)
     finally:
         con.close()
     if returns.empty or spec.reference_symbol not in returns:
@@ -177,9 +178,10 @@ def shifts_caught(name: str, m: dict[str, Any], chance: pd.DataFrame | None) -> 
     return f"{m['event_recall'] * m['n_events']:.0f} of {m['n_events']}"
 
 
-def load_close(con: duckdb.DuckDBPyConnection, symbol: str, end: date = DEFAULT_END) -> pd.Series:
+def load_close(con: duckdb.DuckDBPyConnection, symbol: str, end: date = DEFAULT_END,
+               start: date = DEFAULT_DATA_START) -> pd.Series:
     """Daily adjusted close of ``symbol`` up to ``end`` only, for the Today chart."""
-    df = con.execute(CLOSE_SQL, [symbol, pd.Timestamp(end)]).df()
+    df = con.execute(CLOSE_SQL, [symbol, pd.Timestamp(start), pd.Timestamp(end)]).df()
     return pd.Series(df["adj_close"].to_numpy(), index=pd.DatetimeIndex(df["ts"]), name="close")
 
 
@@ -305,7 +307,8 @@ def show_today(s: dict[str, Any], chart: alt.TopLevelMixin | None = None) -> Non
 
 @st.cache_data(show_spinner="Computing research findings…", max_entries=4)
 def load_findings(db_path: str, modified: float, universe: tuple[str, ...],
-                  test_start: date | None, end: date = DEFAULT_END) -> dict[str, Any] | None:
+                  test_start: date | None, end: date = DEFAULT_END,
+                  data_start: date = DEFAULT_DATA_START) -> dict[str, Any] | None:
     """The DMD-over-vol comparison and the persistence variant, on days up to ``end`` only.
 
     Uses the logged settings (60-day DMD window), never the sidebar's, so the findings can't be tuned.
@@ -314,7 +317,7 @@ def load_findings(db_path: str, modified: float, universe: tuple[str, ...],
     cfg = evaluate.WalkForwardConfig(test_start=test_start)
     con = db.connect(db_path, read_only=True)
     try:
-        returns = db.load_log_returns(con, universe)
+        returns = db.load_log_returns(con, universe, start=data_start)
     finally:
         con.close()
     returns = returns.loc[returns.index <= pd.Timestamp(end)]
@@ -529,7 +532,8 @@ LOOK_RECORDED_SQL = """
 
 @st.cache_data(show_spinner="Counting headlines…", max_entries=8)
 def load_news_progress(db_path: str, modified: float, universe: tuple[str, ...],
-                       plan: TestPlan = PLAN) -> dict[str, Any]:
+                       plan: TestPlan = PLAN,
+                       data_start: date = DEFAULT_DATA_START) -> dict[str, Any]:
     """Headline counts and each look's readiness, from ``narrative.readiness``. Never reads a score."""
     who = [plan.model, plan.prompt_version]
     con = db.connect(db_path, read_only=True)
@@ -537,7 +541,7 @@ def load_news_progress(db_path: str, modified: float, universe: tuple[str, ...],
         row = con.execute(NEWS_COUNTS_SQL, [*who, *who, gdelt.SOURCE, plan.test_start]).fetchone()
         headlines = con.execute(NEWS_STATE_SQL, [plan.embargo_minutes, *who, *who, gdelt.SOURCE,
                                                  plan.test_start]).df()
-        returns = db.load_log_returns(con, universe)
+        returns = db.load_log_returns(con, universe, start=data_start)
         pending = []
         if not returns.empty:                # pending news files, counted as the CLI does
             end = min(returns.index[-1].to_pydatetime() + timedelta(days=1), db.utcnow())
@@ -978,7 +982,8 @@ def main() -> None:
                        "would be tuning on the test period.")
     cfg = evaluate.WalkForwardConfig(dmd_window=window, test_start=settings.eval_start)
     try:
-        result = load_analysis(str(path), path.stat().st_mtime, settings.universe, cfg)
+        result = load_analysis(str(path), path.stat().st_mtime, settings.universe, cfg,
+                               settings.data_start)
     except duckdb.IOException as exc:
         if db_is_busy(exc):
             show_db_busy("retry_analysis")
@@ -1037,7 +1042,7 @@ def main() -> None:
         st.markdown("Two pre-declared research questions, answered from the data in this database.")
         try:
             show_findings(load_findings(str(path), path.stat().st_mtime, settings.universe,
-                                        settings.eval_start))
+                                        settings.eval_start, data_start=settings.data_start))
         except duckdb.IOException as exc:
             if db_is_busy(exc):
                 show_db_busy("retry_findings")
@@ -1054,7 +1059,8 @@ def main() -> None:
                     "were fixed in advance in `docs/TEST_PLAN.md`, so this tab shows progress only: "
                     "no news scores or results are shown here. Run `make news-test` for details.")
         try:
-            show_news_progress(load_news_progress(str(path), path.stat().st_mtime, settings.universe))
+            show_news_progress(load_news_progress(str(path), path.stat().st_mtime, settings.universe,
+                                                  data_start=settings.data_start))
         except duckdb.IOException as exc:
             if db_is_busy(exc):
                 show_db_busy("retry_news")

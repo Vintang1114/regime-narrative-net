@@ -164,6 +164,9 @@ make incremental  # does the DMD score add anything on top of volatility?
 make app          # Streamlit dashboard
 ```
 
+These default to prices from `DATA_START_DATE` (2015-01-01) even if the database holds older rows;
+`python -m regime_net.extended` is the separate 2005–2025 run.
+
 The [results](#results-so-far) section is rebuilt from the logged runs: run `make evaluate`,
 `make incremental` and `python -m regime_net.boosting` (needs `pip install -e ".[ml]"`), then
 `python scripts/results_table.py`, all with the `.venv` Python.

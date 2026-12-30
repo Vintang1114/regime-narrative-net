@@ -27,7 +27,7 @@ import pandas as pd
 from pydantic import BaseModel, Field, field_validator
 
 from regime_net import db, quality
-from regime_net.config import Settings
+from regime_net.config import DEFAULT_DATA_START, Settings
 
 log = logging.getLogger(__name__)
 
@@ -220,7 +220,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                     "; ".join(suspect))
         return
     if settings.notify:
-        notify_after_ingest(args.db, settings.universe)
+        notify_after_ingest(args.db, settings.universe, settings.data_start)
     if os.environ.get("REGIME_POST_INGEST", "").strip() == "1":
         run_post_ingest_hooks(args.db)
 
@@ -266,12 +266,13 @@ def backup_after_ingest(db_path: Path) -> None:
         log.warning("database backup failed: %s", e)
 
 
-def notify_after_ingest(db_path: Path, universe: Sequence[str]) -> None:
+def notify_after_ingest(db_path: Path, universe: Sequence[str],
+                        data_start: date = DEFAULT_DATA_START) -> None:
     """REGIME_NOTIFY=1 hook: Mac notification for newly-on warning models. Never fails the ingest."""
     try:
         from regime_net import notify
 
-        notify.run_safely(db_path, universe)
+        notify.run_safely(db_path, universe, data_start)
     except Exception as e:  # noqa: BLE001
         log.warning("notify skipped: %s", e)
 
