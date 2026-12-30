@@ -214,7 +214,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.cmd != "prices":
         return
     if settings.backup:  # first, and also for suspect days: the history cannot be rebuilt
-        backup_after_ingest(args.db)
+        backup_after_ingest(args.db, settings.backup_dir)
     if suspect:
         log.warning("latest price day is suspect, skipping notify and post-ingest hooks: %s",
                     "; ".join(suspect))
@@ -256,12 +256,12 @@ def run_post_ingest_hooks(db_path: Path) -> int:
     return ok
 
 
-def backup_after_ingest(db_path: Path) -> None:
+def backup_after_ingest(db_path: Path, second_dir: Path | None = None) -> None:
     """Copy the database to today's backup (REGIME_BACKUP=0 turns it off). Never fails the ingest."""
     try:
         from regime_net import backup
 
-        log.info("database backed up to %s", backup.backup(db_path))
+        log.info("database backed up to %s", backup.backup(db_path, None, backup.KEEP, second_dir))
     except Exception as e:  # noqa: BLE001
         log.warning("database backup failed: %s", e)
 

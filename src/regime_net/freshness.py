@@ -108,7 +108,7 @@ def read_exit(path: Path) -> tuple[int | None, datetime | None]:
 def newest_backup(folder: Path) -> tuple[str | None, date | None]:
     """Name and date of the most recently modified file in ``folder`` (date from the name if it has one)."""
     try:
-        files = [p for p in folder.iterdir() if p.is_file() and not p.name.startswith(".")]
+        files = [p for p in folder.glob("*.duckdb") if p.is_file() and not p.name.startswith(".")]
     except OSError:
         return None, None
     if not files:

@@ -76,6 +76,7 @@ class Settings(BaseModel):
     enable_devils_advocate: bool = False
     notify: bool = False  # REGIME_NOTIFY=1: Mac notification after `regime-ingest prices` (regime_net.notify)
     backup: bool = True  # REGIME_BACKUP=0: no database copy after `regime-ingest prices` (regime_net.backup)
+    backup_dir: Path | None = None  # REGIME_BACKUP_DIR: second folder that gets a copy of each backup
 
     gemini_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
@@ -118,6 +119,7 @@ class Settings(BaseModel):
             enable_devils_advocate=_env_bool("ENABLE_DEVILS_ADVOCATE"),
             notify=_env_bool("REGIME_NOTIFY"),
             backup=_env_bool("REGIME_BACKUP", True),
+            backup_dir=Path(_env("REGIME_BACKUP_DIR")).expanduser() if _env("REGIME_BACKUP_DIR") else None,
             gemini_api_key=SecretStr(gemini_key) if gemini_key else None,
             anthropic_api_key=SecretStr(anthropic_key) if anthropic_key else None,
         )

@@ -9,7 +9,7 @@ from datetime import date
 
 import pytest
 
-from regime_net import backup, db, ingest
+from regime_net import backup, db, freshness, ingest
 from regime_net.config import Settings
 
 
@@ -172,3 +172,83 @@ def test_ingest_backup_on_by_default_off_with_zero_and_never_fatal(tmp_path, fix
 
     monkeypatch.setattr(backup, "backup", _boom)
     _ingest(tmp_path, fixtures_dir)
+
+
+def _rows(path, prices: int, journal: int | None = None) -> None:
+    con = db.connect(path)
+    con.execute("DELETE FROM prices")
+    con.execute("INSERT INTO prices (symbol, ts, close, adj_close, source, ingested_at) "
+                "SELECT 'SPY', DATE '2020-01-01' + i::INT, 1, 1, 'test', now() "
+                f"FROM range({prices}) t(i)")
+    con.execute("DROP TABLE IF EXISTS extra_rows")
+    if journal is not None:
+        con.execute(f"CREATE TABLE extra_rows AS SELECT * FROM range({journal})")
+    con.close()
+
+
+def _old_copies(path, folder, n=8):
+    """``n`` older good copies of ``path`` in ``folder``."""
+    folder.mkdir(exist_ok=True)
+    for day in range(1, n + 1):
+        (folder / f"regime-2020-01-0{day}.duckdb").write_bytes(path.read_bytes())
+
+
+@pytest.mark.parametrize(("prices", "journal"), [(0, 3), (5, 2), (5, None)])
+def test_shrunken_database_deletes_nothing_until_it_recovers(path, prices, journal):
+    _rows(path, 5, 3)
+    folder = path.parent / "backups"
+    _old_copies(path, folder)
+    _rows(path, prices, journal)
+    for _ in range(2):  # the second run compares equal to the shrunken copy and must still keep all
+        newest = backup.backup(path, keep=2)
+        status = backup.backup_status(path)
+        assert (status.newest, status.count) == (newest, 9)
+        assert "lost rows" in status.shrink_warning
+    _rows(path, 5, 3)
+    backup.backup(path, keep=2)
+    assert backup.backup_status(path)[1:] == (2, None)
+
+
+def test_same_day_good_copy_is_not_overwritten_by_a_smaller_one(path):
+    _rows(path, 5)
+    today = backup.backup(path)
+    _rows(path, 1)
+    assert backup.backup(path) == today
+    kept = backup.list_backups(path)
+    assert [backup._row_counts(p)["prices"] for p in kept] == [5, 1] and kept[-1] == today
+
+
+def test_growth_prunes_and_marker_is_not_taken_for_a_backup(path):
+    _rows(path, 2)
+    folder = path.parent / "backups"
+    _old_copies(path, folder)
+    _rows(path, 3, 1)
+    backup.backup(path)
+    assert backup.backup_status(path)[1:] == (7, None)
+    (folder / backup.SHRINK_MARKER).write_text("x")
+    assert freshness.newest_backup(folder)[0].endswith(".duckdb")
+
+
+def test_second_location(path, tmp_path, fixtures_dir):
+    second = tmp_path / "other disk"
+    target = backup.backup(path, second_dir=second)
+    copy = second / target.name
+    assert _read(copy) == "one" and _mode(copy) == 0o600 and list(second.iterdir()) == [copy]
+    _rows(path, 5)
+    backup.backup(path, second_dir=second)
+    _old_copies(path, second)
+    _rows(path, 1)
+    backup.backup(path, keep=2, second_dir=second)
+    assert len(backup.list_backups(path, second)) == 10  # 8 old, today, and the set-aside good copy
+    assert backup.backup_status(path, second_dir=second).shrink_warning
+
+
+def test_second_location_from_env_and_never_fatal(tmp_path, fixtures_dir, monkeypatch):
+    assert Settings.from_env().backup_dir is None
+    second = tmp_path / "second"
+    monkeypatch.setenv("REGIME_BACKUP_DIR", str(second))
+    target = _ingest(tmp_path, fixtures_dir)
+    assert len(backup.list_backups(target, second)) == 1
+    blocked = tmp_path / "a file"
+    blocked.touch()
+    assert backup.backup(target, second_dir=blocked).is_file()

@@ -92,6 +92,16 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `backup.py` | Database backup after each price refresh (newest 7), and restore | ✅ |
 | `freshness.py` | Missed-refresh check: Mac alert when prices are stale or the refresh failed; Health tab | ✅ |
 
+### Backups
+
+Each price refresh copies the database to `backups/` next to it and keeps the newest 7. If a new copy has
+fewer price or forward-journal rows than the one before, nothing is deleted and `backups/SHRINK_WARNING`
+says why; it clears once a copy is as large as the largest kept one (delete the file to accept the smaller
+database). Check the warning before `make restore-latest`, which restores the newest copy, even a smaller one.
+
+Set `REGIME_BACKUP_DIR` to also copy each backup to a second folder, such as another disk. If that folder is
+cloud-synced, your database is uploaded to that service, so set it only if you want that.
+
 ## Leak-free methodology
 
 1. **Two clocks on every article.** `news_events.published_at` is when the source says it came
