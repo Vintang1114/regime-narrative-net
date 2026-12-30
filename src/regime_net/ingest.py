@@ -14,7 +14,9 @@ CLI::
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import json
+import os
 import logging
 from collections.abc import Sequence
 from datetime import date, datetime
@@ -180,6 +182,26 @@ def main(argv: Sequence[str] | None = None) -> None:
         con.close()
     if args.cmd == "prices" and settings.notify:
         notify_after_ingest(args.db, settings.universe)
+    if args.cmd == "prices" and os.environ.get("REGIME_POST_INGEST", "").strip() == "1":
+        run_post_ingest_hooks(args.db)
+
+
+POST_INGEST_GROUP = "regime_net.post_ingest"   # installed packages may register a hook(db_path) here
+
+
+def run_post_ingest_hooks(db_path: Path) -> int:
+    """REGIME_POST_INGEST=1: call each registered ``hook(db_path)``. A failing hook never fails the ingest.
+
+    Returns the number of hooks that ran without error.
+    """
+    ok = 0
+    for ep in importlib.metadata.entry_points(group=POST_INGEST_GROUP):
+        try:
+            ep.load()(str(db_path))
+            ok += 1
+        except Exception as e:  # noqa: BLE001
+            log.warning("post-ingest hook %s failed: %s", ep.name, e)
+    return ok
 
 
 def notify_after_ingest(db_path: Path, universe: Sequence[str]) -> None:
