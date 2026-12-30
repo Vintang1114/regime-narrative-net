@@ -18,6 +18,8 @@ Protocol (the same for every model):
 Models:
 * ``vol_spike_20d``: trivial baseline, the causal robust z-score of 20-day realized volatility.
 * ``hankel_dmd_shift``: :func:`regime_net.dmd.shift_score`.
+* ``dmd_recon_error``: causal robust z-score of the Hankel-DMD one-step reconstruction error. High
+  means the recent dynamics are fitted unusually badly. Defined before it was scored; nothing tuned.
 """
 
 from __future__ import annotations
@@ -38,6 +40,8 @@ from regime_net import db, dmd, labels
 from regime_net.config import Settings
 
 log = logging.getLogger(__name__)
+
+MODELS: tuple[str, ...] = ("vol_spike_20d", "hankel_dmd_shift", "dmd_recon_error")
 
 
 @dataclass(frozen=True)
@@ -63,10 +67,28 @@ def vol_spike_score(
     return dmd.causal_robust_z(rv, lookback, min_periods).rename("vol_spike_20d")
 
 
-def dmd_shift_score(returns: pd.DataFrame, cfg: WalkForwardConfig) -> pd.Series:
-    feats = dmd.baseline_features(returns, cfg.dmd_window, cfg.dmd_delays)
+def dmd_shift_score(feats: pd.DataFrame, cfg: WalkForwardConfig) -> pd.Series:
     score = dmd.shift_score(feats, cfg.score_lookback, cfg.score_min_periods)["shift_score"]
     return score.rename("hankel_dmd_shift")
+
+
+def recon_error_score(feats: pd.DataFrame, cfg: WalkForwardConfig) -> pd.Series:
+    """How unusual today's DMD reconstruction error is compared with the past year."""
+    z = dmd.causal_robust_z(feats["recon_error"], cfg.score_lookback, cfg.score_min_periods)
+    return z.rename("dmd_recon_error")
+
+
+def model_scores(
+    returns: pd.DataFrame, cfg: WalkForwardConfig, reference_symbol: str = "SPY"
+) -> dict[str, pd.Series]:
+    """Every model's daily score, cut to the days all of them cover. Keys match ``MODELS``."""
+    feats = dmd.baseline_features(returns, cfg.dmd_window, cfg.dmd_delays)
+    return align_scores({
+        "vol_spike_20d": vol_spike_score(
+            returns[reference_symbol], cfg.vol_window, cfg.score_lookback, cfg.score_min_periods),
+        "hankel_dmd_shift": dmd_shift_score(feats, cfg),
+        "dmd_recon_error": recon_error_score(feats, cfg),
+    })
 
 
 def align_scores(scores: dict[str, pd.Series]) -> dict[str, pd.Series]:
@@ -209,15 +231,10 @@ def run_evaluation(
     ref = returns[spec.reference_symbol]
     lab = labels.build_labels(ref, spec)
 
-    models = {
-        "vol_spike_20d": lambda: vol_spike_score(
-            ref, cfg.vol_window, cfg.score_lookback, cfg.score_min_periods),
-        "hankel_dmd_shift": lambda: dmd_shift_score(returns, cfg),
-    }
     run_ids: dict[str, str] = {}
     results: dict[str, dict[str, Any]] = {}
     try:
-        for name in models:
+        for name in MODELS:
             config = {
                 "model": name, "walk_forward": asdict(cfg), "label_spec": asdict(spec),
                 "label_fingerprint": spec.fingerprint(), "universe": list(returns.columns),
@@ -225,7 +242,7 @@ def run_evaluation(
             }
             run_ids[name] = db.start_run(con, "walk_forward", config, test_start=cfg.test_start)
 
-        scores = align_scores({name: make_score() for name, make_score in models.items()})
+        scores = model_scores(returns, cfg, spec.reference_symbol)
         for name, score in scores.items():
             preds, folds = walk_forward(
                 score, lab["target"], spec.horizon, cfg.min_train, cfg.step, cfg.test_start

@@ -34,7 +34,7 @@
 | `dmd.py` | Hankel DMD, auto rank (Gavish–Donoho), graph features, daily shift score | Week 2 ✅ |
 | `evaluate.py` | Purged expanding-window walk-forward, metrics, run logging | Week 2 ✅ |
 | `llm_scout.py` | Prompting, cache-first scoring, signal timestamps | Week 3 (provider calls stubbed) |
-| `app.py` | Dashboard | Week 4 (starter works) |
+| `app.py` | Dashboard: today's status, scores vs. alert thresholds, model comparison | Works; narrative overlay in Week 4 |
 
 ## Leak-free methodology
 
@@ -69,6 +69,7 @@ has to be made on purpose.
 |---|---|
 | `vol_spike_20d` | Trivial baseline: robust z-score of 20-day realized vol vs. the past year |
 | `hankel_dmd_shift` | Mean robust z-score of Hankel-DMD spectral-radius jumps, unstable-mode count, correlation-graph density and correlation eigenvalue gap |
+| `dmd_recon_error` | Robust z-score of the Hankel-DMD one-step reconstruction error vs. the past year |
 
 **Walk-forward.** All models are scored on identical days. Expanding training window, then the next quarter (63 days) predicted out of sample.
 Each fold learns only an alert threshold (best F1 on its training data). Training rows from the last
@@ -88,7 +89,7 @@ Then:
 make test         # offline test suite: no keys, no network, in-memory DuckDB
 make data         # download daily prices for the default 16-ETF universe
 make baseline     # Hankel-DMD + correlation-graph features and shift score
-make evaluate     # walk-forward: vol-spike baseline vs. DMD shift score, logged to `runs`
+make evaluate     # walk-forward: vol-spike baseline vs. DMD scores, logged to `runs`
 make app          # Streamlit dashboard
 ```
 

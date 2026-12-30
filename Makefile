@@ -23,7 +23,7 @@ data:  ## Download daily prices for the universe into DuckDB
 baseline:  ## Run the pure-math rolling DMD baseline and log a run
 	$(PY) -m regime_net.dmd --window $(WINDOW)
 
-evaluate:  ## Walk-forward eval: 20d vol-spike baseline vs Hankel-DMD shift score
+evaluate:  ## Walk-forward eval: 20d vol-spike baseline vs Hankel-DMD scores
 	$(PY) -m regime_net.evaluate --window $(WINDOW)
 
 test:  ## Run the offline test suite (no keys, no network, no real DB)

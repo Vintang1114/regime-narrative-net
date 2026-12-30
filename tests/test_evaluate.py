@@ -88,14 +88,14 @@ def test_run_evaluation_logs_runs(con, synthetic_returns):
     cfg = evaluate.WalkForwardConfig(min_train=300, step=60, dmd_window=40, dmd_delays=3,
                                      score_lookback=120, score_min_periods=40)
     results = evaluate.run_evaluation(con, rets, cfg)
-    assert set(results) == {"vol_spike_20d", "hankel_dmd_shift"}
+    assert set(results) == set(evaluate.MODELS)
 
-    # Both models are tested on identical days, even though their scores warm up at different speeds.
+    # All models are tested on identical days, even though their scores warm up at different speeds.
     spans = [[(f["test_start"], f["test_end"], f["n_train"]) for f in r["folds"]] for r in results.values()]
-    assert spans[0] == spans[1]
+    assert all(s == spans[0] for s in spans)
 
     n_ok = db.fetch_one(con, "SELECT count(*) FROM runs WHERE kind = 'walk_forward' AND status = 'ok'")
-    assert n_ok == (2,)
+    assert n_ok == (len(evaluate.MODELS),)
     row = db.fetch_one(con, "SELECT config_json, metrics_json, train_end, test_start FROM runs "
                             "WHERE json_extract_string(config_json, '$.model') = 'hankel_dmd_shift'")
     config, metrics = json.loads(row[0]), json.loads(row[1])
@@ -117,3 +117,15 @@ def test_run_evaluation_marks_runs_failed(con, synthetic_returns, monkeypatch):
     with pytest.raises(RuntimeError, match="boom"):
         evaluate.run_evaluation(con, synthetic_returns())
     assert con.execute("SELECT DISTINCT status FROM runs").fetchall() == [("failed",)]
+
+
+def test_model_scores_are_causal(synthetic_returns):
+    cfg = evaluate.WalkForwardConfig(dmd_window=40, dmd_delays=3, score_lookback=120, score_min_periods=40)
+    r = synthetic_returns(n=400, crash_at=300)
+    r2 = r.copy()
+    r2.iloc[350:] *= 5
+    a, b = evaluate.model_scores(r, cfg), evaluate.model_scores(r2, cfg)
+    assert tuple(a) == evaluate.MODELS
+    end = r.index[349]
+    for name in evaluate.MODELS:
+        pd.testing.assert_series_equal(a[name].loc[:end], b[name].loc[:end])
