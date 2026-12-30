@@ -1,0 +1,17 @@
+# Dependabot version updates: weekly pull requests that bump Python dependencies.
+# Covers requirements.txt (exact pins) and pyproject.toml (minimum versions).
+# Nothing reaches main until a pull request is reviewed and merged.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    groups:
+      # One pull request for all minor and patch bumps; major versions arrive one by one.
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "deps"
