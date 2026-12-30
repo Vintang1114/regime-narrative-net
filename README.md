@@ -80,7 +80,7 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `spells.py` | Alert spells: how many, how long, and whether a caught onset had a new alert or a stale one | ✅ exploratory |
 | `markets.py` | The same warning models with QQQ, IWM, EEM, TLT, HYG and GLD as the target | ✅ |
 | `volatility.py` | Second target: SPY volatility over the next 20 days, with a HAR baseline | ✅ |
-| `uncertainty.py` | 95% ranges from block resampling | ✅ |
+| `uncertainty.py` | 95% ranges from block resampling; `holdout_interval` (studentized) for holdout looks | ✅ |
 | `coverage.py` | Synthetic check: how often the paired block range of an AUC difference misses a true 0 | ✅ synthetic |
 | `llm_scout.py` | Prompting, cache-first scoring, signal timestamps | Phi-4 and Gemini work; Claude stubbed |
 | `narrative.py` | Daily news signal and the planned test | Built; result locked until the planned look |
@@ -153,10 +153,12 @@ a signal has to explain what that baseline misses. Metrics carry 95% ranges from
 
 **Are the ranges wide enough? (`coverage.py`).** With about 250 holdout days there are only about 4
 blocks of 60, and such ranges tend to be too narrow. `python -m regime_net.coverage` simulates persistent
-scores and clustered 20-day onset targets where the true AUC difference is 0 (synthetic only, seeded,
-about a minute) and reports how often the 95% range, and the corrected range at K=6, lies wholly above or
-below 0 at n=250 and n=2137. Declared in advance: if one side exceeds 5% at n=250, a 2026-only range is
-read as inconclusive.
+scores and clustered 20-day onset targets where the true AUC difference is 0 (synthetic only, seeded)
+and reports how often the 95% range, and the corrected range at K=6, lies wholly above or below 0 at
+n=250 and n=2137. At n=250 the plain range missed 24.7% (95%) and 13.7% (K=6). `--candidates` compares
+replacements; holdout looks now use the studentized 60-day block range (`uncertainty.holdout_interval`,
+10.0% and 1.9%), still too narrow, so a 2026-only look is weak evidence. See the
+[holdout log](docs/HOLDOUT_LOG.md).
 
 **Test plan.** How the news signal will be judged was written down before any headline was scored:
 [docs/TEST_PLAN.md](docs/TEST_PLAN.md).

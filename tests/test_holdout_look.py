@@ -75,13 +75,17 @@ def test_corrected_range_is_wider_and_uses_holdout_days_only(fake_log):
 def test_verdict_uses_the_corrected_range_from_the_same_resamples(fake_log, monkeypatch):
     seen = []
 
-    def fake(stat, idx, level=0.95):
-        seen.append(idx)
+    def fake(y, score, base, level=0.95, **kw):
+        seen.append((kw, len(y)))
         return (0.01, 0.2) if level == 0.95 else (-0.01, 0.22)
 
-    monkeypatch.setattr(uncertainty, "interval", fake)
+    def no_dev_range(*_a, **_k):
+        raise AssertionError("a holdout look must use uncertainty.holdout_interval")
+
+    monkeypatch.setattr(uncertainty, "holdout_interval", fake)
+    monkeypatch.setattr(uncertainty, "interval", no_dev_range)
     look = evaluate.look_result(*_preds(), 20, LOOK_ID)
-    assert seen[0] is seen[1]
+    assert len(seen) == 2 and seen[0] == seen[1]           # same default resamples for both levels
     assert look["verdict"] == "inconclusive"               # the 95% range alone would be a success
     text = evaluate.format_look(look)
     assert "95% range [0.010, 0.200]" in text and "[-0.010, 0.220]  (decides)" in text

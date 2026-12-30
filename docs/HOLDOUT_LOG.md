@@ -23,10 +23,37 @@ Written 2026-12-30, before any holdout look. It applies to every id above and to
   which way counts as success. Everything else the run prints is secondary and cannot turn a miss into
   a success.
 - **Success** means the whole 95% range is on the stated side of the stated bound (for a difference,
-  above 0). Ranges are the ones the code already computes: the paired circular block range
-  (`regime_net.uncertainty`, 60-day blocks, 2000 resamples, seed 0) for AUC and AUC differences, and
-  the Wilson range for event recall. A range on the other side is "wrong direction", not a success,
-  and its sign is not flipped.
+  above 0). For AUC and AUC differences a holdout look uses `regime_net.uncertainty.holdout_interval`
+  (see "Holdout-look range" below: the same paired circular 60-day block resamples, 2000, seed 0,
+  studentized); "paired block range" in the lines under "Per idea" means this range. Event recall
+  uses the Wilson range. A range on the other side is "wrong direction", not a success, and its sign
+  is not flipped. Development-period results (2015-2025, n >= 1772 days) keep the plain percentile
+  block range; they are unchanged.
+- **Holdout-look range.** Chosen 2026-12-30, before any look (idea 66), on synthetic data only with
+  `python -m regime_net.coverage --candidates` (n=250, 1000 trials, seed 42; true AUC difference 0).
+  The old range, the plain percentile of the paired 60-day block resamples, missed the true value in
+  24.7% of trials at 95% (nominal 5%) and 13.7% at the corrected K=6 level (nominal 0.83%). Miss
+  rates of every candidate, at 95% / K=6 (42-43 trials with an undefined range not counted):
+
+  | method | miss at 95% | miss at K=6 |
+  |--------|-------------|-------------|
+  | percentile, 60-day blocks (old) | 24.7% | 13.7% |
+  | percentile, 20-day blocks | 26.8% | 15.5% |
+  | percentile, 10-day blocks | 33.3% | 21.1% |
+  | stationary bootstrap, mean 20 days | 27.6% | 15.7% |
+  | stationary bootstrap, mean 10 days | 31.3% | 19.4% |
+  | studentized, 60-day blocks (adopted) | 10.0% | 1.9% |
+  | studentized, 40-day blocks | 11.3% | 2.3% |
+  | studentized, 30-day blocks | 13.7% | 2.9% |
+  | studentized, 20-day blocks | 17.6% | 5.2% |
+  | studentized, 10-day blocks | 27.7% | 10.5% |
+  | circular-shift test (p-value, shifts 20 to n-20) | 8.9% | 4.7% |
+
+  No method is within 1 point of nominal at both levels, so the most conservative at the level that
+  decides (K=6) is adopted: the studentized (bootstrap-t) 60-day block range, 1.9% against 0.83%.
+  Even so it still misses about twice as often as nominal, and its 95% range about twice as often as
+  5%. **A 2026-only look can therefore be only weak evidence**: a success is a hint to be confirmed
+  on later data, never proof, and the method is not changed after any look.
 - **Multiple looks.** K is the number of non-exploratory ids in the Ideas table on the day of the
   first holdout look, frozen then. Every id's success needs its AUC-difference range at level
   1-0.05/K to be above 0; "the range" in the lines under "Per idea" means this corrected range. The

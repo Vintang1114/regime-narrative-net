@@ -576,8 +576,9 @@ def look_result(
 ) -> dict[str, Any]:
     """The one holdout look: ``auc_gain`` of ``preds`` over ``base`` on the holdout days only.
 
-    The 95% range and the range at :func:`holdout.corrected_level` come from the same paired block
-    resamples; the corrected one decides the verdict.
+    The 95% range and the range at :func:`holdout.corrected_level` both come from
+    :func:`uncertainty.holdout_interval` (studentized paired 60-day blocks, the same resamples); the
+    corrected one decides the verdict. Development-period ranges (:func:`add_ranges`) are unchanged.
     """
     log_path = holdout.HOLDOUT_LOG
     start = pd.Timestamp(holdout.HOLDOUT_START)
@@ -597,9 +598,9 @@ def look_result(
     nan = float("nan")
     value, ranged, corrected = nan, (nan, nan), (nan, nan)
     if len(p):
-        idx = uncertainty.block_indices(len(p))
         value = gain(np.arange(len(p)))
-        ranged, corrected = uncertainty.interval(gain, idx), uncertainty.interval(gain, idx, level)
+        yf = p["y"].to_numpy(dtype=float)
+        ranged, corrected = (uncertainty.holdout_interval(yf, s, s0, lv) for lv in (0.95, level))
     descriptive = (holdout.added_after_first_look(idea_id, log_path)
                    or holdout.logged_ideas(log_path)[idea_id]["rules"].upper().startswith("EXPLORATORY"))
     events = score_predictions(p, onsets, horizon)
@@ -608,7 +609,7 @@ def look_result(
     return {
         "idea": idea_id, "n_days": int(known.sum()), "n_onsets": n, "auc_gain": value,
         "auc_gain_lo": ranged[0], "auc_gain_hi": ranged[1], "k": k, "level": level,
-        "corrected_lo": corrected[0], "corrected_hi": corrected[1],
+        "corrected_lo": corrected[0], "corrected_hi": corrected[1], "method": uncertainty.HOLDOUT_METHOD,
         "event_recall": events["event_recall"], "event_recall_range": uncertainty.wilson(caught, n),
         "event_claims": "inconclusive" if n < holdout.MIN_ONSETS else "scored",
         "verdict": holdout.verdict(*ranged, corrected=corrected, descriptive=descriptive),
@@ -623,6 +624,7 @@ def format_look(look: dict[str, Any]) -> str:
             f"  95% range [{look['auc_gain_lo']:.3f}, {look['auc_gain_hi']:.3f}]\n"
             f"  corrected range at level {look['level']:.4f} (K={look['k']}) "
             f"[{look['corrected_lo']:.3f}, {look['corrected_hi']:.3f}]  (decides)\n"
+            f"  ranges: {look.get('method', uncertainty.HOLDOUT_METHOD)}; weak evidence at about 250 days\n"
             f"event recall {look['event_recall']:.3f} [{lo:.3f}, {hi:.3f}], event claims "
             f"{look['event_claims']}\n"
             f"Verdict: {look['verdict']}")

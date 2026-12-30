@@ -18,6 +18,12 @@ luck a success. This check measures that on synthetic data only (no market data 
 Pre-declared action (idea 42 in the ideas list): if one side exceeds 5% at n=250 (nominal 2.5% for the
 95% range), the reading rule should say, before any look, that a 2026-only range is inconclusive. Block
 length and resamples are not changed after seeing results. Run with ``python -m regime_net.coverage``.
+
+Holdout-look method (idea 66): the action triggered (one side 12.6% at n=250), so candidate methods are
+compared on the same simulation (:func:`run_candidates`, ``--candidates``): shorter percentile blocks,
+stationary bootstrap, studentized (bootstrap-t) blocks, and a circular-shift test of the difference
+against 0 (a p-value, no range). A miss is a range that excludes the true value 0 (or a shift test that
+rejects it). The adopted one, :func:`uncertainty.holdout_interval`, is run through that very function.
 """
 
 from __future__ import annotations
@@ -147,6 +153,117 @@ def run_coverage(sizes: Sequence[int] = SIZES, n_trials: int = N_TRIALS, seed: i
     return pd.DataFrame(rows).set_index(["n", "level"])
 
 
+# --------------------------------------------------------------------------- candidate methods
+
+ADOPTED = "t_block60"
+SHIFT_MIN = 20     # circular-shift test: shifts of the target from SHIFT_MIN to n - SHIFT_MIN days
+
+
+def stationary_indices(n: int, mean_block: float, n_resamples: int = uncertainty.N_RESAMPLES,
+                       seed: int = uncertainty.SEED) -> np.ndarray:
+    """Stationary-bootstrap rows (geometric block lengths with mean ``mean_block``, circular)."""
+    rng = np.random.default_rng(seed)
+    new = rng.random((n_resamples, n)) < 1 / mean_block
+    new[:, 0] = True
+    starts = rng.integers(0, n, size=(n_resamples, n))
+    out = np.empty((n_resamples, n), dtype=np.int64)
+    cur = starts[:, 0]
+    for t in range(n):
+        cur = np.where(new[:, t], starts[:, t], (cur + 1) % n)
+        out[:, t] = cur
+    return out
+
+
+def _auc(y: np.ndarray, s: np.ndarray) -> float:
+    return float(uncertainty.auc_parts(np.ones((1, len(y))), y, s)[0][0])
+
+
+def shift_pvalue(y: np.ndarray, sa: np.ndarray, sb: np.ndarray, min_shift: int = SHIFT_MIN
+                 ) -> tuple[float, float]:
+    """Circular-shift test of AUC(a) - AUC(b) = 0: ``(observed difference, two-sided p)``.
+
+    The target (with its unknown days) is rotated against both scores by every shift from
+    ``min_shift`` to ``n - min_shift``; p counts shifted differences at least as large in size.
+    """
+    obs = _auc(y, sa) - _auc(y, sb)
+    null = np.array([_auc(r, sa) - _auc(r, sb)
+                     for r in (np.roll(y, k) for k in range(min_shift, len(y) - min_shift + 1))])
+    null = null[np.isfinite(null)]
+    if not np.isfinite(obs) or not len(null):
+        return float("nan"), float("nan")
+    return float(obs), float((1 + np.sum(np.abs(null) >= abs(obs))) / (1 + len(null)))
+
+
+def candidates(n: int) -> dict[str, Any]:
+    """Name -> method ``(y, sa, sb, level) -> (lo, hi)`` or, for the shift test, a p-value rule.
+
+    Percentile methods share precomputed resample counts; ``t_block*`` is
+    :func:`uncertainty.holdout_interval` at that block length.
+    """
+    def percentile(idx):
+        counts = uncertainty.resample_counts(idx, n)
+        return lambda y, sa, sb, level: percentile_range(
+            resampled_auc(counts, y, sa) - resampled_auc(counts, y, sb), level)
+
+    def studentized(block):
+        return lambda y, sa, sb, level: uncertainty.holdout_interval(y, sa, sb, level, block=block)
+
+    out: dict[str, Any] = {f"pct_block{b}": percentile(uncertainty.block_indices(n, b)) for b in (60, 20, 10)}
+    out |= {f"stationary{b}": percentile(stationary_indices(n, b)) for b in (20, 10)}
+    out |= {f"t_block{b}": studentized(b) for b in (60, 40, 30, 20, 10)}
+    out["shift_test"] = "shift"
+    return out
+
+
+def run_candidates(n: int = 250, n_trials: int = N_TRIALS, seed: int = SEED, k: int = K,
+                   names: Sequence[str] | None = None) -> pd.DataFrame:
+    """Miss rates of every candidate on the same simulated trials (seed as :func:`run_coverage`).
+
+    One row per (method, level): nominal miss rate, observed miss rate (share of judged trials whose
+    range excludes 0), each side, and undefined trials (inconclusive, not counted as misses).
+    """
+    levels = {"95%": 0.95, f"corrected K={k}": corrected_level(k)}
+    methods = candidates(n)
+    names = list(names) if names is not None else list(methods)
+    hits = {(m, lv): {"above": 0, "below": 0, "undefined": 0} for m in names for lv in levels}
+    rng = np.random.default_rng([seed, n])
+    for _ in range(n_trials):
+        y, sa, sb = simulate(n, rng)
+        for m in names:
+            method = methods[m]
+            shift = shift_pvalue(y, sa, sb) if method == "shift" else None
+            for lv, level in levels.items():
+                h = hits[(m, lv)]
+                if shift is not None:
+                    d, p = shift
+                    if not np.isfinite(p):
+                        h["undefined"] += 1
+                    elif p < 1 - level:
+                        h["above" if d > 0 else "below"] += 1
+                    continue
+                lo, hi = method(y, sa, sb, level)
+                if not np.isfinite(lo):
+                    h["undefined"] += 1
+                elif lo > 0:
+                    h["above"] += 1
+                elif hi < 0:
+                    h["below"] += 1
+    rows = []
+    for (m, lv), h in hits.items():
+        judged = n_trials - h["undefined"]
+        miss, above, below = (c / judged if judged else float("nan")
+                              for c in (h["above"] + h["below"], h["above"], h["below"]))
+        rows.append({"method": m, "level": lv, "nominal_miss": 1 - levels[lv], "n_trials": n_trials,
+                     "n_undefined": h["undefined"], "miss": miss, "above_0": above, "below_0": below})
+    return pd.DataFrame(rows).set_index(["method", "level"])
+
+
+def qualifies(table: pd.DataFrame, tol: float = 0.01) -> list[str]:
+    """Methods whose miss rate is within ``tol`` of nominal at every level (idea 66's bar)."""
+    ok = (table["miss"] - table["nominal_miss"]).abs() <= tol
+    return [m for m, good in ok.groupby(level="method", sort=False).all().items() if good]
+
+
 def action_triggered(table: pd.DataFrame, n: int = 250, trigger: float = TRIGGER) -> bool | None:
     """Pre-declared check: does one side of the 95% range exceed ``trigger`` at ``n``? None if not run."""
     if (n, "95%") not in table.index:
@@ -167,7 +284,19 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--trials", type=int, default=N_TRIALS)
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--k", type=int, default=K, help="family size for the corrected level")
+    parser.add_argument("--candidates", action="store_true",
+                        help="compare the holdout-look candidate methods at the first --sizes value")
     args = parser.parse_args(argv)
+    if args.candidates:
+        table = run_candidates(args.sizes[0], args.trials, args.seed, args.k)
+        print(LABEL)
+        print(f"Holdout-look candidates at n={args.sizes[0]}, {args.trials} trials, seed {args.seed}. "
+              "miss should be near nominal_miss.")
+        print(table.round(4).to_string())
+        good = qualifies(table)
+        print(f"\nWithin 1 point of nominal at both levels: {', '.join(good) or 'none'}. "
+              f"Adopted for holdout looks: {ADOPTED} ({uncertainty.HOLDOUT_METHOD}).")
+        return
     table = run_coverage(args.sizes, args.trials, args.seed, args.k)
     print(LABEL)
     print(f"Paired block range ({uncertainty.BLOCK_DAYS}-day blocks, {uncertainty.N_RESAMPLES} resamples) "
