@@ -30,8 +30,12 @@
 | `config.py` | Settings read only from `os.environ` (and an optional `.env`) | Week 1 ✅ |
 | `db.py` | DuckDB schema, point-in-time queries, LLM cache, run registry | Week 1 ✅ |
 | `ingest.py` | Load prices (CSV/yfinance) and news (JSON) | Week 1 ✅ |
+| `gdelt.py` | Download and filter GDELT headlines, four fixed batches a day | Week 3 ✅ |
 | `labels.py` | Frozen ground-truth stress labels and regime-shift onsets | Week 2 ✅ |
 | `dmd.py` | Hankel DMD, auto rank (Gavish–Donoho), graph features, daily shift score | Week 2 ✅ |
+| `volatility.py` | Second target: SPY volatility over the next 20 days, with a HAR baseline | Week 3 ✅ |
+| `uncertainty.py` | 95% ranges from block resampling | Week 3 ✅ |
+| `test_plan.py` | Frozen settings of the [test plan](docs/TEST_PLAN.md) | Week 3 ✅ |
 | `evaluate.py` | Purged expanding-window walk-forward, metrics, run logging | Week 2 ✅ |
 | `llm_scout.py` | Prompting, cache-first scoring, signal timestamps | Week 3 (provider calls stubbed) |
 | `app.py` | Dashboard: today's status, scores vs. alert thresholds, model comparison | Works; narrative overlay in Week 4 |
@@ -41,6 +45,8 @@
 1. **Two clocks on every article.** `news_events.published_at` is when the source says it came
    out. `ingested_at` is when *we* first saw it, and it is first-write-wins. A point-in-time
    query (`db.news_as_of`) needs **both** to be at or before the decision time, minus an embargo.
+   For the GDELT archive, `ingested_at` is the batch time, or the file's Last-Modified time if later.
+   `news_batches` records when each file was really downloaded and which headline filter was used.
 2. **Signals carry `available_at`.** This is `max(published_at, ingested_at) + embargo`. Models
    join on `available_at` only. A signal at `t` can only affect the bar after `t`.
 3. **Post-cutoff evaluation.** The walk-forward test window (`EVAL_START_DATE`) must start after
@@ -77,6 +83,13 @@ Each fold learns only an alert threshold (best F1 on its training data). Trainin
 metrics: AUC, daily precision/recall/F1, event recall and mean lead time. Each model's run is
 logged in `runs` with its config, label fingerprint and git SHA.
 
+**Second target (`volatility.py`).** Regime shifts are rare, so SPY's volatility over the next 20
+trading days is tested too. The baseline is a HAR-type regression on 5-, 20- and 60-day volatility, and
+a signal has to explain what that baseline misses. Metrics carry 95% ranges from resampling 60-day blocks.
+
+**Test plan.** How the news signal will be judged was written down before any headline was scored:
+[docs/TEST_PLAN.md](docs/TEST_PLAN.md).
+
 ## Setup (one command)
 
 ```bash
@@ -88,6 +101,7 @@ Then:
 ```bash
 make test         # offline test suite: no keys, no network, in-memory DuckDB
 make data         # download daily prices for the default 16-ETF universe
+make news         # download GDELT market headlines since April 2026 (several GB of traffic)
 make baseline     # Hankel-DMD + correlation-graph features and shift score
 make evaluate     # walk-forward: vol-spike baseline vs. DMD scores, logged to `runs`
 make app          # Streamlit dashboard
@@ -102,6 +116,11 @@ Put them in `.env`, along with a pinned `GEMINI_MODEL`; that file is git-ignored
 - **Week 2:** frozen regime labels, Hankel DMD + auto rank, shift score, walk-forward harness ✅
 - **Week 3:** ← *next*: Gemini Flash scoring + Claude devil's advocate, news ingestion from feeds
 - **Week 4:** walk-forward evaluation harness, dashboard, write-up
+
+## News data
+
+Headlines come from [The GDELT Project](https://www.gdeltproject.org/), which allows any use and
+redistribution with credit and a link. GDELT provides headlines only, not article text.
 
 ## License
 

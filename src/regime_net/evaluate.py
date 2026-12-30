@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import rankdata
 
-from regime_net import db, dmd, labels
+from regime_net import db, dmd, labels, uncertainty
 from regime_net.config import Settings
 
 log = logging.getLogger(__name__)
@@ -216,6 +216,50 @@ def score_predictions(
     }
 
 
+def add_ranges(preds: dict[str, pd.DataFrame], metrics: dict[str, dict[str, Any]]) -> None:
+    """Add 95% ranges (``<metric>_lo`` / ``_hi``) in place. All models must cover identical days.
+
+    Daily metrics use paired block resampling. ``auc_gain`` is AUC minus the first model's AUC.
+    """
+    first = next(iter(preds.values()))
+    if first.empty:
+        return
+    idx = uncertainty.block_indices(len(first))
+    known = first["y"].notna().to_numpy()
+    y = first["y"].to_numpy(dtype=float) > 0.5
+    base = first["score"].to_numpy(dtype=float)
+    nan = float("nan")
+
+    for name, p in preds.items():
+        if not p.index.equals(first.index):
+            raise ValueError("models must be scored on identical days")
+        s, a = p["score"].to_numpy(dtype=float), p["alert"].to_numpy(dtype=bool)
+
+        def auc(rows, s=s):
+            rows = rows[known[rows]]
+            return _auc(y[rows], s[rows])
+
+        def auc_gain(rows, auc=auc):
+            return auc(rows) - auc(rows, base)
+
+        def precision(rows, a=a):
+            rows = rows[known[rows] & a[rows]]
+            return y[rows].mean() if rows.size else nan
+
+        def recall(rows, a=a):
+            rows = rows[known[rows] & y[rows]]
+            return a[rows].mean() if rows.size else nan
+
+        m = metrics[name]
+        m["auc_gain"] = auc_gain(np.arange(len(first)))
+        for key, stat in {"auc": auc, "auc_gain": auc_gain, "precision": precision,
+                          "recall": recall}.items():
+            m[f"{key}_lo"], m[f"{key}_hi"] = uncertainty.interval(stat, idx)
+        n = m["n_events"]
+        caught = round(m["event_recall"] * n) if n else 0
+        m["event_recall_lo"], m["event_recall_hi"] = uncertainty.wilson(caught, n)
+
+
 # --------------------------------------------------------------------------- orchestration
 
 
@@ -243,11 +287,17 @@ def run_evaluation(
             run_ids[name] = db.start_run(con, "walk_forward", config, test_start=cfg.test_start)
 
         scores = model_scores(returns, cfg, spec.reference_symbol)
+        preds: dict[str, pd.DataFrame] = {}
+        folds_by_model: dict[str, list[dict[str, Any]]] = {}
+        scored: dict[str, dict[str, Any]] = {}
         for name, score in scores.items():
-            preds, folds = walk_forward(
+            preds[name], folds_by_model[name] = walk_forward(
                 score, lab["target"], spec.horizon, cfg.min_train, cfg.step, cfg.test_start
             )
-            metrics = score_predictions(preds, lab["onset"], spec.horizon)
+            scored[name] = score_predictions(preds[name], lab["onset"], spec.horizon)
+        add_ranges(preds, scored)
+        for name, metrics in scored.items():
+            folds = folds_by_model[name]
             metrics.update(model=name, run_id=run_ids[name], n_folds=len(folds), folds=folds)
             db.finish_run(
                 con, run_ids[name], metrics,
@@ -287,12 +337,32 @@ def main(argv: Sequence[str] | None = None) -> None:
         if returns.empty:
             raise SystemExit("No prices in DB. Run `make data` first.")
         results = run_evaluation(con, returns, cfg)
+        from regime_net import volatility  # imported here because it builds on this module
+
+        vol = volatility.run_evaluation(con, returns, cfg)
     finally:
         con.close()
 
+    print("Target 1: does a regime shift start within 20 trading days?")
     keys = ["auc", "precision", "recall", "f1", "alert_rate", "n_events", "event_recall",
             "mean_lead_days", "n_folds"]
     print(pd.DataFrame({m: {k: r[k] for k in keys} for m, r in results.items()}).round(3).to_string())
+    print("\n95% ranges")
+    ranged = ["auc", "auc_gain", "precision", "recall", "event_recall"]
+    print(pd.DataFrame({m: {k: f"{r[k]:.3f} [{r[k + '_lo']:.3f}, {r[k + '_hi']:.3f}]" for k in ranged}
+                        for m, r in results.items()}).to_string())
+
+    print("\nTarget 2: SPY volatility over the next 20 trading days (lower loss is better)")
+    if not vol:
+        print("Not enough history yet.")
+        return
+    print(pd.DataFrame({m: {
+        "loss (QLIKE)": f"{r['qlike']:.3f}",
+        "% better than HAR": f"{r['gain_pct']:.1f} [{r['gain_pct_lo']:.1f}, {r['gain_pct_hi']:.1f}]",
+        "correlation with HAR errors": "{corr:.2f} [{corr_lo:.2f}, {corr_hi:.2f}]".format(**r["signal_test"])
+        if "signal_test" in r else "-",
+        "days / separate windows": f"{r['n_days']} / {r['n_separate_windows']}",
+    } for m, r in vol.items()}).T.to_string())
 
 
 if __name__ == "__main__":

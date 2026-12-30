@@ -1,0 +1,88 @@
+# Test plan: does news add anything to volatility?
+
+**Plan:** `narrative-v1`. **Written:** 29 December 2026, before any headline was scored by a language
+model. It takes effect with the commit that adds this file. The settings are pinned in
+[`test_plan.py`](../src/regime_net/test_plan.py), and a test fails if any of them changes.
+
+## Question
+
+When news is unusually negative, is SPY more volatile over the next 20 trading days than a good
+volatility model already expected?
+
+## What was known when this was written
+
+- Prices through 21 December 2026 had been downloaded, and the price-only models had been evaluated
+  on them, including the April to December 2026 part of the test period.
+- About 90 sampled headlines from four days (8–9 April and 19–20 November 2026) were read to tune the
+  headline filter. The filter was then frozen. Headlines were not compared with later prices.
+- The main test was chosen by simulation with artificial signals, not by looking at news results.
+
+## Main test
+
+| Item | Choice |
+|---|---|
+| Test period | Trading days from 1 April 2026. Google's model card gives a March 2026 knowledge cutoff |
+| News | GDELT headlines, four fixed batches a day, filter `gdelt-headlines-v1` |
+| Scoring | `gemini-3.8-flash`, prompt `sentiment-v0.1.0`, one score per headline |
+| Outcome | Log of SPY's mean squared daily return over the next 20 trading days |
+| Baseline | `vol_har`: walk-forward regression on 5-, 20- and 60-day volatility |
+| Measure | Correlation between the news signal and the baseline's error (actual minus forecast) |
+| Range | Block resampling with 60-day blocks, 2,000 resamples, 97.5% range |
+
+**News signal.** For trading day *t*, take headlines that became available after 21:00 UTC on the
+previous trading day and up to 21:00 UTC on day *t*, counting a 15-minute delay. Average
+`regime_relevance × (−sentiment)` over them. The signal is the average of the last five trading days'
+values, skipping days with no headlines. Higher means more negative, more market-relevant news.
+
+## When we look, and what counts as a win
+
+There are two looks: when **250** and then **500** test days have a known outcome, around late April
+2027 and late April 2028. Before then, results may be shown as progress but support no conclusion.
+
+- **News helps:** the whole 97.5% range is above zero at either look.
+- **News points the wrong way:** the whole range is below zero. This is not a win. The sign is not flipped.
+- **Inconclusive:** the range includes zero at the second look. This does not show that news is useless.
+
+The result is published whichever way it goes.
+
+## How likely is this test to find a real effect?
+
+Simulated with planted signals added to the baseline's real historical errors, using a 95% range. The
+stricter 97.5% range used here will detect somewhat less.
+
+| True correlation | 250 days | 500 days |
+|---|---|---|
+| 0 (no effect) | 8% | 5% |
+| 0.14 | 20% | 26% |
+| 0.22 | 30% | 42% |
+| 0.32 | 52% | 68% |
+| 0.45 | 73% | 90% |
+
+The first row is the false-alarm rate. It should be 2.5%, so the ranges are somewhat too narrow and a
+narrow win should be read with caution. Weak effects will probably be missed.
+
+## Secondary results
+
+These are reported next to the main test and cannot turn a miss into a win:
+
+- how much the loss (QLIKE) falls when the news signal is added to the baseline with one learned weight;
+- regime-shift warnings (`stress-v1`), as a case study. Only one onset, 20 November 2026, falls in the
+  test period so far.
+
+Any other signal, prompt, model, horizon or time split is exploratory and will be labeled that way.
+
+## If something goes wrong
+
+- **Google changes or retires the model:** save the model version each response reports. If it changes,
+  stop scoring, keep the days already scored, and write a new plan version for the rest.
+- **Missing news batches:** use the headlines that exist. Never fill gaps from another source.
+- **A bug in the code:** fix it, rerun everything, and report the results before and after the fix.
+- **A headline gets no valid score:** try again up to three times, then leave it out and report how many.
+
+## Known limits
+
+- The model may know some events after March 2026, or react to familiar names rather than the news.
+- GDELT gives headlines only, from a changing mix of sites, sampled four times a day.
+- Headlines before 30 December 2026 were downloaded later from GDELT's archive. Its file times show
+  each batch existed when claimed, but we did not collect them live.
+- Neighboring days overlap: 500 days hold only about 25 separate 20-day windows.

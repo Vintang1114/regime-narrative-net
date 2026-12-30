@@ -2,9 +2,10 @@
 VENV   ?= .venv
 PY     := $(VENV)/bin/python
 START  ?= 2015-01-01
+NEWS_START ?= 2026-04-01
 WINDOW ?= 60
 
-.PHONY: help install data baseline evaluate test app lint clean
+.PHONY: help install data news baseline evaluate test app lint clean
 
 help:  ## Show available commands
 	@grep -E "^[a-z]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -20,10 +21,13 @@ install: $(PY)  ## Create .venv and install package + extras
 data:  ## Download daily prices for the universe into DuckDB
 	$(PY) -m regime_net.ingest prices --yfinance --start $(START)
 
+news:  ## Download GDELT headlines since NEWS_START (rerun any time to catch up)
+	$(PY) -m regime_net.gdelt --start $(NEWS_START)
+
 baseline:  ## Run the pure-math rolling DMD baseline and log a run
 	$(PY) -m regime_net.dmd --window $(WINDOW)
 
-evaluate:  ## Walk-forward eval: 20d vol-spike baseline vs Hankel-DMD scores
+evaluate:  ## Walk-forward eval of both targets, with 95% ranges
 	$(PY) -m regime_net.evaluate --window $(WINDOW)
 
 test:  ## Run the offline test suite (no keys, no network, no real DB)

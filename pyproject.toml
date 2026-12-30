@@ -28,6 +28,7 @@ dev = ["ruff>=0.6"]
 
 [project.scripts]
 regime-ingest = "regime_net.ingest:main"
+regime-news = "regime_net.gdelt:main"
 regime-baseline = "regime_net.dmd:main"
 regime-evaluate = "regime_net.evaluate:main"
 

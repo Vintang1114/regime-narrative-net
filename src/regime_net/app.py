@@ -14,13 +14,19 @@ import duckdb
 import pandas as pd
 import streamlit as st
 
-from regime_net import db, evaluate, labels
+from regime_net import db, evaluate, labels, volatility
 from regime_net.config import Settings
 
 MODEL_NAMES = {
     "vol_spike_20d": "Volatility spike",
     "hankel_dmd_shift": "DMD shift score",
     "dmd_recon_error": "DMD fit error",
+}
+FORECAST_NAMES = {
+    "vol_last_20d": "Last 20 days repeated",
+    "vol_har": "Volatility model (baseline)",
+    "vol_har+hankel_dmd_shift": "Baseline + DMD shift score",
+    "vol_har+dmd_recon_error": "Baseline + DMD fit error",
 }
 PERIODS = {"1 year": 1, "3 years": 3, "All": None}
 
@@ -44,13 +50,19 @@ def load_analysis(
         return None
     lab = labels.build_labels(returns[spec.reference_symbol], spec)
     preds, metrics = {}, {}
-    for name, score in evaluate.model_scores(returns, cfg, spec.reference_symbol).items():
+    scores = evaluate.model_scores(returns, cfg, spec.reference_symbol)
+    for name, score in scores.items():
         preds[name], _ = evaluate.walk_forward(
             score, lab["target"], spec.horizon, cfg.min_train, cfg.step, cfg.test_start
         )
         if len(preds[name]):
             metrics[name] = evaluate.score_predictions(preds[name], lab["onset"], spec.horizon)
-    return {"labels": lab, "preds": preds, "metrics": metrics, "runs": runs}
+    if len(metrics) == len(preds):
+        evaluate.add_ranges(preds, metrics)
+    vol = volatility.evaluate_signals(
+        returns, volatility.dmd_signals(scores), volatility.vol_config(cfg), spec.reference_symbol
+    )
+    return {"labels": lab, "preds": preds, "metrics": metrics, "runs": runs, "vol": vol}
 
 
 def stress_spans(stress: pd.Series) -> pd.DataFrame:
@@ -99,8 +111,9 @@ def show_status(lab: pd.DataFrame, preds: dict[str, pd.DataFrame]) -> None:
 def show_metrics(metrics: dict[str, dict[str, float]]) -> None:
     table = pd.DataFrame({
         MODEL_NAMES[name]: {
-            "AUC (0.5 = chance)": f"{m['auc']:.3f}",
-            "Alert days followed by a shift": f"{m['precision']:.1%}",
+            "AUC (0.5 = chance)": f"{m['auc']:.2f} ({m['auc_lo']:.2f} to {m['auc_hi']:.2f})",
+            "Alert days followed by a shift":
+                f"{m['precision']:.1%} ({m['precision_lo']:.1%} to {m['precision_hi']:.1%})",
             "Days with an alert": f"{m['alert_rate']:.1%}",
             "Shifts caught": f"{m['event_recall'] * m['n_events']:.0f} of {m['n_events']}"
                              if m["n_events"] else "none in period",
@@ -109,7 +122,24 @@ def show_metrics(metrics: dict[str, dict[str, float]]) -> None:
     st.dataframe(table)
     base = next(iter(metrics.values()))["base_rate"]
     st.caption(f"For comparison, {base:.1%} of all scored days were followed by a shift. "
-               "With so few shifts, treat these as rough estimates.")
+               "Brackets show 95% ranges. With so few shifts, even those are rough.")
+
+
+def show_volatility(vol: dict[str, dict[str, Any]]) -> None:
+    if not vol:
+        st.info("Not enough price history yet to test volatility forecasts.")
+        return
+    table = pd.DataFrame({
+        FORECAST_NAMES[name]: {
+            "Forecast loss (lower is better)": f"{m['qlike']:.3f}",
+            "Improvement on baseline": "–" if name == volatility.BASELINE else
+                f"{m['gain_pct']:.0f}% ({m['gain_pct_lo']:.0f}% to {m['gain_pct_hi']:.0f}%)",
+        } for name, m in vol.items()
+    }).T
+    st.dataframe(table)
+    m = next(iter(vol.values()))
+    st.caption(f"{m['n_days']:,} days tested, about {m['n_separate_windows']} separate 20-day windows. "
+               "Brackets show 95% ranges. A range that includes 0% means no clear difference.")
 
 
 def main() -> None:
@@ -160,8 +190,10 @@ def main() -> None:
         st.altair_chart(_line_chart(p.loc[start:, ["score", "threshold"]], spans,
                                     "score", "Score", ".1f", "threshold"))
 
-    st.subheader("How the models compare")
+    st.subheader("Predicting market shifts")
     show_metrics(result["metrics"])
+    st.subheader("Predicting SPY volatility over the next 20 days")
+    show_volatility(result["vol"])
     with st.expander("Logged runs"):
         st.dataframe(result["runs"], hide_index=True)
 

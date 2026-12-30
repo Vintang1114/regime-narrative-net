@@ -109,6 +109,17 @@ def test_run_evaluation_requires_reference_symbol(con, synthetic_returns):
         evaluate.run_evaluation(con, synthetic_returns().drop(columns="SPY"))
 
 
+def test_ranges_surround_estimates(con, synthetic_returns):
+    cfg = evaluate.WalkForwardConfig(min_train=300, step=60, dmd_window=40, dmd_delays=3,
+                                     score_lookback=120, score_min_periods=40)
+    results = evaluate.run_evaluation(con, synthetic_returns(n=800, crash_at=600), cfg)
+    base = results["vol_spike_20d"]
+    assert base["auc_lo"] <= base["auc"] <= base["auc_hi"]
+    assert base["auc_gain"] == base["auc_gain_lo"] == base["auc_gain_hi"] == 0
+    assert results["hankel_dmd_shift"]["auc_gain"] == pytest.approx(
+        results["hankel_dmd_shift"]["auc"] - base["auc"])
+
+
 def test_run_evaluation_marks_runs_failed(con, synthetic_returns, monkeypatch):
     def boom(*_a, **_k):
         raise RuntimeError("boom")

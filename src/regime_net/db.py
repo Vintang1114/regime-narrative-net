@@ -110,11 +110,24 @@ DDL: tuple[str, ...] = (
         metrics_json VARCHAR
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS news_batches (
+        source           VARCHAR   NOT NULL,     -- archive the file came from, e.g. 'gdelt'
+        batch_ts         TIMESTAMP NOT NULL,
+        status           VARCHAR   NOT NULL,     -- 'ok' | 'missing'
+        file_modified_at TIMESTAMP,              -- the archive's own Last-Modified time
+        n_records        INTEGER   NOT NULL,
+        n_matched        INTEGER   NOT NULL,
+        filter_version   VARCHAR   NOT NULL,
+        fetched_at       TIMESTAMP NOT NULL,     -- when we really downloaded it
+        PRIMARY KEY (source, batch_ts)
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_news_published ON news_events (published_at)",
     "CREATE INDEX IF NOT EXISTS idx_signals_available ON sentiment_signals (available_at)",
 )
 
-TABLES: tuple[str, ...] = ("prices", "news_events", "sentiment_signals", "llm_cache", "runs")
+TABLES: tuple[str, ...] = ("prices", "news_events", "sentiment_signals", "llm_cache", "runs", "news_batches")
 
 
 def utcnow() -> datetime:
