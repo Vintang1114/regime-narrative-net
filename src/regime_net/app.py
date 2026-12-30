@@ -1296,7 +1296,7 @@ def backup_row(db_path: Path, second_dir: str | Path | None = None) -> tuple[boo
 
 
 def show_health(db_path: Path, home: Path | None = None, today: date | None = None,
-                second_dir: str | Path | None = None) -> None:
+                second_dir: str | Path | None = None, settings: Settings | None = None) -> None:
     """Read-only checks of the refresh pipeline, one plain sentence each."""
     home = home or Path.home()
     s = freshness.status(db_path, today, home)
@@ -1305,6 +1305,7 @@ def show_health(db_path: Path, home: Path | None = None, today: date | None = No
                f"{freshness.MAX_BEHIND} trading days behind or the refresh fails.")
     extra = backup_row(db_path, second_dir)
     rows = health_rows(s, launchagent.plist_path(home).exists()) + ([extra] if extra else [])
+    rows += freshness.switch_rows(settings, home)   # on/off only, never a value
     for ok, text in rows + freshness.plugin_rows(db_path):   # installed health checks come last
         st.markdown(f"{'✅' if ok else '⚠️'} {text}")
 
@@ -1443,7 +1444,7 @@ def main() -> None:
             st.info("This database has no news tables yet. Run `make news` to collect headlines.")
 
     with health:
-        show_health(path, second_dir=settings.backup_dir)
+        show_health(path, second_dir=settings.backup_dir, settings=settings)
 
     if PLUGIN:
         with plugin_tab[0]:

@@ -953,12 +953,20 @@ def test_health_tab_in_app(run_app, synthetic_returns, tmp_path, monkeypatch):
     plist.write_bytes(b"")
     freshness.exit_file(home).parent.mkdir(parents=True)
     freshness.exit_file(home).write_text("0\n")
+    monkeypatch.setenv("REGIME_POST_INGEST", "")
+    monkeypatch.setenv("REGIME_NOTIFY", "1")
+    monkeypatch.setenv("REGIME_BACKUP_DIR", "/secret/path-xyz")
+    monkeypatch.setattr(freshness.ingest, "post_ingest_hooks_installed", lambda: True)
     at = _seeded_app(run_app, synthetic_returns, tmp_path)
     labels = [t.label for t in at.tabs]
     assert labels.index("Health") == labels.index("News test") + 1
     tab = at.tabs[app.TABS.index("Health")]
     rows = [m.value for m in tab.markdown]
-    assert len(rows) == 6 and all(r.startswith(("✅", "⚠️")) for r in rows)
+    assert len(rows) == 9 and all(r.startswith(("✅", "⚠️")) for r in rows)
+    assert rows[-3:] == ["⚠️ Post-ingest hooks: off (add REGIME_POST_INGEST=1 to .env to run them after "
+                         "each refresh).", "✅ Mac notifications: on (REGIME_NOTIFY=1).",
+                         "✅ Second backup folder: set (REGIME_BACKUP_DIR)."]
+    assert not any("path-xyz" in m.value for m in at.markdown)
     assert any(r.startswith("✅") and "installed and runs weekdays at 18:30" in r for r in rows)
     assert any(r.startswith("✅") and "finished without errors" in r for r in rows)
     assert any(r.startswith("⚠️") and "trading days behind" in r for r in rows)   # old synthetic prices

@@ -293,6 +293,11 @@ paths only, no keys. Output goes to `~/Library/Logs/regime-narrative-net/daily-r
 notification a day for each row that is not ok (recorded in `health_checks_state.json` next to the DB).
 A check that raises shows as not ok (`<name> check failed: <ErrorType>`).
 
+**Switches on the Health tab:** the Health tab and `python -m regime_net.freshness` also say whether
+`REGIME_POST_INGEST`, `REGIME_NOTIFY` and `REGIME_BACKUP_DIR` are on (on/off or set/not set only; no value
+or path is shown). Post-ingest hooks off is a warning only when a `regime_net.post_ingest` hook is
+installed; Mac notifications off is a warning only when the daily refresh is installed.
+
 LLM keys (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`) are optional: `make score-gemini` uses Gemini
 for comparison, and Phi-4 needs no key. Put them in `.env`, along with a pinned `GEMINI_MODEL`; that file is git-ignored.
 

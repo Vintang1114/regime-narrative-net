@@ -221,7 +221,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         return
     if settings.notify:
         notify_after_ingest(args.db, settings.universe, settings.data_start)
-    if os.environ.get("REGIME_POST_INGEST", "").strip() == "1":
+    if post_ingest_on():
         run_post_ingest_hooks(args.db)
 
 
@@ -239,6 +239,16 @@ def guard_after_ingest(con, new_days, universe: Sequence[str]) -> list[str]:
 
 
 POST_INGEST_GROUP = "regime_net.post_ingest"   # installed packages may register a hook(db_path) here
+
+
+def post_ingest_on() -> bool:
+    """REGIME_POST_INGEST=1 in the environment (``.env`` is loaded by ``Settings.from_env()``)."""
+    return os.environ.get("REGIME_POST_INGEST", "").strip() == "1"
+
+
+def post_ingest_hooks_installed() -> bool:
+    """At least one hook is registered in :data:`POST_INGEST_GROUP`. Nothing is loaded."""
+    return any(True for _ in importlib.metadata.entry_points(group=POST_INGEST_GROUP))
 
 
 def run_post_ingest_hooks(db_path: Path) -> int:

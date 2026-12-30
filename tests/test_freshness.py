@@ -250,3 +250,58 @@ def test_cli_alert_runs_health_checks(tmp_path, monkeypatch, capsys):
     freshness.main(["--db", str(path), "--alert"])
     assert "Health check alert: Something is behind." in capsys.readouterr().out
     assert send.calls == [(freshness.TITLE, "Something is behind.")]
+
+
+SECRET = "/secret/path-xyz"
+SWITCHES = ("REGIME_POST_INGEST", "REGIME_NOTIFY", "REGIME_BACKUP_DIR")
+
+
+def _switches(monkeypatch, tmp_path, post="", notify_on="", backup_dir="", hooks=False, agent=False):
+    """Set all three switches (empty = off, so a real .env cannot fill them) and fake the installs."""
+    for name, value in zip(SWITCHES, (post, notify_on, backup_dir), strict=True):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(freshness.ingest, "post_ingest_hooks_installed", lambda: hooks)
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    if agent:
+        launchagent.plist_path(home).parent.mkdir(parents=True, exist_ok=True)
+        launchagent.plist_path(home).write_bytes(b"")
+    return home
+
+
+@pytest.mark.parametrize("post, hooks, ok", [("1", True, True), ("1", False, True),
+                                             ("", True, False), ("", False, True), ("0", True, False)])
+def test_post_ingest_switch(monkeypatch, tmp_path, post, hooks, ok):
+    home = _switches(monkeypatch, tmp_path, post=post, hooks=hooks)
+    row = freshness.switch_rows(home=home)[0]
+    off = "Post-ingest hooks: off (add REGIME_POST_INGEST=1 to .env to run them after each refresh)."
+    assert row == (ok, "Post-ingest hooks: on." if post == "1" else off)
+
+
+@pytest.mark.parametrize("notify_on, agent, ok", [("1", True, True), ("1", False, True),
+                                                  ("", True, False), ("", False, True)])
+def test_notify_switch(monkeypatch, tmp_path, notify_on, agent, ok):
+    home = _switches(monkeypatch, tmp_path, notify_on=notify_on, agent=agent)
+    ok_row, text = freshness.switch_rows(home=home)[1]
+    assert ok_row is ok and text.startswith(f"Mac notifications: {'on' if notify_on else 'off'}")
+    assert "REGIME_NOTIFY=1" in text
+
+
+@pytest.mark.parametrize("backup_dir, word", [(SECRET, "set"), ("", "not set")])
+def test_backup_dir_switch_is_informational_and_hides_the_path(monkeypatch, tmp_path, backup_dir, word):
+    home = _switches(monkeypatch, tmp_path, backup_dir=backup_dir, hooks=True, agent=True)
+    rows = freshness.switch_rows(home=home)
+    assert rows[2] == (True, f"Second backup folder: {word} (REGIME_BACKUP_DIR).")
+    assert SECRET not in repr(rows) and "path-xyz" not in repr(rows)
+
+
+def test_cli_shows_switches_without_values(tmp_path, monkeypatch, capsys):
+    home = _switches(monkeypatch, tmp_path, post="1", notify_on="", backup_dir=SECRET, hooks=True, agent=True)
+    _exit(home, 0)
+    path = _db(tmp_path / "r.duckdb", [date.today().isoformat()])
+    freshness.main(["--db", str(path)])
+    out = capsys.readouterr().out
+    assert "ok: Post-ingest hooks: on." in out
+    assert "WARNING: Mac notifications: off" in out
+    assert "ok: Second backup folder: set (REGIME_BACKUP_DIR)." in out
+    assert "path-xyz" not in out and "/secret" not in out

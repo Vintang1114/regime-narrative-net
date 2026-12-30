@@ -57,3 +57,13 @@ def test_default_ingest_calls_no_owner_hook(owner_machine, tmp_path):
                    "2024-01-02,SPY,1,1,1,1,1,1\n")
     ingest.main(["prices", "--csv", str(csv), "--db", str(tmp_path / "x.duckdb")])
     assert owner_machine == []
+
+
+def test_post_ingest_switch_and_installed(monkeypatch):
+    for value, on in (("1", True), (" 1 ", True), ("0", False), ("", False), ("true", False)):
+        monkeypatch.setenv("REGIME_POST_INGEST", value)
+        assert ingest.post_ingest_on() is on
+    _eps(monkeypatch, [])
+    assert not ingest.post_ingest_hooks_installed()
+    _eps(monkeypatch, [types.SimpleNamespace(name="x", load=lambda: pytest.fail("must not load"))])
+    assert ingest.post_ingest_hooks_installed()

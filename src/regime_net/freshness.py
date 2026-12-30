@@ -14,6 +14,8 @@ right after ``regime-ingest prices --yfinance``; the shell there writes the inge
   ``check(db_path) -> list[(ok, text)]``. :func:`plugin_rows` runs them (a check that raises gives a
   not-ok row) and the Health tab shows their rows. :func:`alert_health_checks` notifies once per day for
   each not-ok row, recorded in ``health_checks_state.json`` next to the DB.
+* :func:`switch_rows` says whether the opt-in ``.env`` switches (REGIME_POST_INGEST, REGIME_NOTIFY,
+  REGIME_BACKUP_DIR) are on. On/off only: no value or path is ever shown.
 
 The trading calendar is weekdays minus a fixed list of NYSE full-day holidays (:data:`NYSE_HOLIDAYS`).
 Dates outside that list's years count every weekday as a trading day.
@@ -32,7 +34,7 @@ from pathlib import Path
 
 import duckdb
 
-from regime_net import db, launchagent, notify, quality
+from regime_net import db, ingest, launchagent, notify, quality
 from regime_net.config import Settings
 
 log = logging.getLogger(__name__)
@@ -267,6 +269,26 @@ def alert_health_checks(
     return out
 
 
+def switch_rows(settings: Settings | None = None, home: Path | None = None) -> list[tuple[bool, str]]:
+    """(ok, text) for each opt-in switch: on/off only, never a value or path.
+
+    Reads ``os.environ`` the way the ingest does; ``.env`` must already be loaded (``Settings.from_env()``).
+    Post-ingest hooks off is a warning only when a hook is installed; Mac notifications off only when the
+    daily-refresh LaunchAgent is installed. The second backup folder is informational.
+    """
+    settings = settings or Settings.from_env(load_dotenv_file=False)
+    agent = launchagent.plist_path(home or Path.home()).exists()
+    if ingest.post_ingest_on():
+        post = (True, "Post-ingest hooks: on.")
+    else:
+        post = (not ingest.post_ingest_hooks_installed(),
+                "Post-ingest hooks: off (add REGIME_POST_INGEST=1 to .env to run them after each refresh).")
+    mac = ((True, "Mac notifications: on (REGIME_NOTIFY=1).") if settings.notify else
+           (not agent, "Mac notifications: off (add REGIME_NOTIFY=1 to .env to get them)."))
+    folder = "set" if settings.backup_dir is not None else "not set"
+    return [post, mac, (True, f"Second backup folder: {folder} (REGIME_BACKUP_DIR).")]
+
+
 def report(s: Status) -> list[str]:
     lines = [f"Latest price date: {s.latest or 'none'}"
              + ("" if s.behind is None else f" ({s.behind} trading days behind {s.today})")]
@@ -290,6 +312,8 @@ def main(argv: Sequence[str] | None = None) -> None:
                              "or an installed health check is not ok")
     args = parser.parse_args(argv)
     print("\n".join(report(status(args.db))))
+    for ok, text in switch_rows(settings):
+        print(f"{'ok' if ok else 'WARNING'}: {text}")
     for ok, text in plugin_rows(args.db):
         print(f"{'ok' if ok else 'NOT OK'}: {text}")
     if args.alert:
