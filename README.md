@@ -86,6 +86,14 @@ calm-day filter, so they should agree, and a gap would mean the row sets differ.
 comes from a separate logged run; (c) matches it only if that run loaded the same first data day
 and universe.
 
+Result (run 30 Dec 2026, data 2017–2025, post-hoc): (a) 0.791, (b) 0.698, (c) 0.791, on the same 1,772
+days with 120 positive. The days are identical, so the whole drop from 0.791 to 0.698 comes from the
+per-fold logistic fits, not from which days are scored. The within-fold AUC could not settle it: only 6
+of 34 folds hold both classes. So the add-on tests compare against a volatility baseline the fitting has
+already weakened. Their pre-declared verdicts stand as recorded (DMD did not add AUC; the cross-asset
+features made warnings worse), but they say nothing about whether DMD or cross-asset features would add
+to the raw volatility score itself.
+
 ## Research question
 
 > Does adding LLM narrative sentiment (Phi-4 run locally, with an optional devil's advocate)
