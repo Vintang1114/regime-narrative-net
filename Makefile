@@ -10,7 +10,7 @@ WINDOW ?= 60
 PYTHON ?= python3.14
 DEST   ?= $(HOME)/Desktop/Regime Dashboard.command
 
-.PHONY: help install lock key data check-data news score score-gemini news-test backup restore-latest baseline evaluate incremental crossasset markets extended boosting spells notify test app launcher mac-app daily-refresh-install daily-refresh-uninstall lint leak-scan hooks clean
+.PHONY: help install lock key data check-data news score score-gemini news-test backup restore-latest baseline evaluate incremental crossasset rankaddon markets extended boosting spells notify test app launcher mac-app daily-refresh-install daily-refresh-uninstall lint leak-scan hooks clean
 
 help:  ## Show available commands
 	@grep -E "^[a-z-]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -70,6 +70,9 @@ incremental:  ## Does the DMD score add warning value on top of volatility? Logs
 
 crossasset:  ## Do cross-asset features add warning value? Logs a run
 	$(PY) -m regime_net.crossasset
+
+rankaddon:  ## Post-hoc: fit-free rank average of volatility with DMD or cross-asset. Logs a run
+	$(PY) -m regime_net.rankaddon
 
 markets:  ## Warning models on other markets. Logs a run
 	$(PY) -m regime_net.markets

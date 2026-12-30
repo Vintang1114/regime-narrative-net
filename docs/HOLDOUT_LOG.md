@@ -102,6 +102,17 @@ Written 2026-12-30, before any holdout look. It applies to every id above and to
   vol_spike_20d over 2005-2025 (paired block range, same days); success for a model if its range is
   above 0. Event claims (event recall, chance check) are inconclusive under 5 scored onsets.
 
+## Post-hoc tests
+
+Development-period tests (data through 2025-12-31 only) written after a result they follow up was
+seen, so they are labelled post-hoc. Each is declared here before its first run, with one method and
+one reading rule, and no other variant of it will be run. They are not in the Ideas table: they never
+get a holdout look and do not count toward K.
+
+| id | date written | rules | run date | result |
+|----|--------------|-------|----------|--------|
+| rank-addon | 2026-12-30 | POST-HOC (follow-up to incremental's same-row check, which showed the per-fold logistic fit alone lowers vol_spike_20d from AUC 0.791 to 0.698 on the same days). Fit-free rank average; nothing is fitted or tuned. Scores: vol_spike_20d and hankel_dmd_shift from evaluate.model_scores (default WalkForwardConfig) on the days it aligns, and the cross-asset features as crossasset.cross_asset_features defines them (credit_gap_20d, dollar_20d, spy_tlt_corr_60d) put on those same days. Each score is oriented so that higher means more warning: vol_spike_20d and hankel_dmd_shift as evaluate.model_scores defines them; credit_gap_20d negated (HYG lagging LQD = credit stress); dollar_20d as is (dollar rally = risk-off); spy_tlt_corr_60d is NOT used (amended 2026-12-30 before any run: its stress direction is ambiguous, rising in inflation selloffs and falling in flights to quality, so no sign can be declared without looking). Causal percentile of a score on day t: the mid-rank of its value on t among that score's own values on the trailing 252 aligned days up to and including t (1 = lowest, ties get the average rank), divided by 252; undefined unless all 252 values exist. A = the vol_spike_20d percentile. B = the mean of the vol_spike_20d percentile and the add-on percentile. Two add-ons, each its own comparison: (1) hankel_dmd_shift; (2) cross-asset, whose add-on percentile is the mean of the credit_gap_20d and dollar_20d percentiles. Rows: exactly the out-of-sample rows incremental.run_incremental scores (its purged expanding walk-forward folds on the aligned days, min_train, step, test_start, horizon purge, and the calm-day filter: only days with a known frozen-label target); for the cross-asset comparison, those rows where both feature percentiles exist (the number dropped is reported), with A scored on the same rows. Metric: pooled AUC of B minus A, with the paired circular 60-day block-bootstrap 95% range (regime_net.uncertainty.interval, 2000 resamples, seed 0, via incremental.compare). Sanity gate, checked first on each comparison's rows: the AUC of A must be within 0.01 of the AUC of the raw vol_spike_20d score on the same rows (the 252-day percentile is monotone only within its window, so it can drift); if not, that comparison reports "gate failed" and gives no B verdict. Reading rule, per comparison that passes the gate: success if the whole 95% range of B minus A is above 0; worse if it is wholly below 0; otherwise inconclusive. No other variant (window, orientation, weights, features, rows) will be run. Frozen label spec; data from 2015-01-01 through 2025-12-31 (holdout.DEFAULT_END). Run: python -m regime_net.rankaddon (logged as run kind rank-addon, label post-hoc) | | |
+
 ## Data start
 
 Written 2026-12-30, before any holdout look. The first day of data each id uses, fixed by the window
@@ -117,3 +128,4 @@ start more than 4 days after it (market holidays). Every new id needs a line bef
 - `multi-market`: 2015-01-01
 - `cross-asset`: 2015-01-01
 - `extended-history`: 2005-01-01
+- `rank-addon`: 2015-01-01

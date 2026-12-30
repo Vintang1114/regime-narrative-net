@@ -94,6 +94,11 @@ already weakened. Their pre-declared verdicts stand as recorded (DMD did not add
 features made warnings worse), but they say nothing about whether DMD or cross-asset features would add
 to the raw volatility score itself.
 
+The follow-up is `rankaddon.py` (`make rankaddon`, post-hoc, declared in `docs/HOLDOUT_LOG.md` as
+`rank-addon` before it was run): it fits nothing, and instead averages causal 252-day percentiles of
+the raw volatility score and of the DMD or cross-asset scores, on the same days as the comparisons
+above, after checking that the volatility percentile alone reproduces the raw volatility AUC.
+
 ## Research question
 
 > Does adding LLM narrative sentiment (Phi-4 run locally, with an optional devil's advocate)
@@ -136,6 +141,7 @@ to the raw volatility score itself.
 | `markets.py` | The same warning models with QQQ, IWM, EEM, TLT, HYG and GLD as the target | ✅ |
 | `volatility.py` | Second target: SPY volatility over the next 20 days, with a HAR baseline | ✅ |
 | `uncertainty.py` | 95% ranges from block resampling; `holdout_interval` (studentized) for holdout looks | ✅ |
+| `rankaddon.py` | Fit-free rank average: do DMD or cross-asset percentiles add to the raw volatility percentile? (post-hoc, idea `rank-addon`) | ✅ post-hoc |
 | `foldauc.py` | Within-fold AUC beside the pooled AUC in the incremental and cross-asset runs (post-hoc diagnostic) | ✅ diagnostic |
 | `coverage.py` | Synthetic check: how often the paired block range of an AUC difference misses a true 0 | ✅ synthetic |
 | `llm_scout.py` | Prompting, cache-first scoring, signal timestamps | Phi-4 and Gemini work; Claude stubbed |
