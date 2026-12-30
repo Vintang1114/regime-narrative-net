@@ -84,6 +84,7 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `macapp.py` | Native Mac window for the dashboard | ✅ |
 | `launchagent.py` | Opt-in weekday price refresh on a Mac | ✅ |
 | `quality.py` | Data-quality guard on refresh: flags suspect days, skips alerts and hooks for them | ✅ |
+| `backup.py` | Database backup after each price refresh (newest 7), and restore | ✅ |
 
 ## Leak-free methodology
 

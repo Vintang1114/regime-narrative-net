@@ -10,7 +10,7 @@ WINDOW ?= 60
 PYTHON ?= python3.14
 DEST   ?= $(HOME)/Desktop/Regime Dashboard.command
 
-.PHONY: help install lock key data check-data news score score-gemini news-test baseline evaluate incremental notify test app launcher mac-app daily-refresh-install daily-refresh-uninstall lint leak-scan clean
+.PHONY: help install lock key data check-data news score score-gemini news-test backup restore-latest baseline evaluate incremental notify test app launcher mac-app daily-refresh-install daily-refresh-uninstall lint leak-scan clean
 
 help:  ## Show available commands
 	@grep -E "^[a-z-]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -39,6 +39,12 @@ data:  ## Download daily prices for the universe into DuckDB, then check them
 
 check-data:  ## Check the prices for duplicates, bad values, gaps and stale symbols (read-only)
 	$(PY) -m regime_net.checks
+
+backup:  ## Back up the database now (also runs after every price refresh)
+	$(PY) -m regime_net.backup
+
+restore-latest:  ## Put the newest backup back (current database is kept as *.before-restore)
+	$(PY) -m regime_net.backup --restore-latest
 
 news:  ## Download GDELT headlines since NEWS_START (rerun any time to catch up)
 	$(PY) -m regime_net.gdelt --start $(NEWS_START)
