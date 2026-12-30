@@ -42,27 +42,11 @@ jobs:
           python -m pip install "scikit-learn>=1.5"
 
       - name: Leak scan (tracked files)
-        # Fails if any tracked file holds a Gemini or Anthropic API key, a GitHub token or a private key.
-        # Keep the patterns in sync with `make leak-scan`. No path is excluded, tests/ included: each
-        # pattern needs key-shaped characters right after its prefix, so the regex strings in tests and
-        # in this file (the prefix followed by "[" or ")") never match it, and a real key anywhere still
-        # does. Only file:line is printed, never the match, so a key never lands in the public log.
-        run: |
-          rc=0
-          out=$(git grep -nIE \
-            -e 'AIza[0-9A-Za-z_-]{30,}' \
-            -e 'sk-ant-[0-9A-Za-z_-]{20,}' \
-            -e 'gh[pousr]_[0-9A-Za-z]{30,}' \
-            -e '-----BEGIN [A-Z ]*PRIVATE KEY-----') || rc=$?
-          if [ "$rc" -eq 0 ]; then
-            printf '%s\n' "$out" | cut -d: -f1,2
-            echo "::error::Possible secret in the tracked files above. Remove it and rotate the key."
-            exit 1
-          elif [ "$rc" -ne 1 ]; then
-            echo "::error::git grep failed (exit $rc)"
-            exit "$rc"
-          fi
-          echo "Leak scan: no matches."
+        # Fails if any tracked file matches a pattern in scripts/secret_patterns.txt: API keys, tokens,
+        # private keys. The same script runs for `make leak-scan`, and scripts/pre-push reads the same
+        # list, so the checks cannot drift. No path is excluded: the pattern file cannot match itself.
+        # Only file:line is printed, never the match, so a key never lands in the public log.
+        run: sh scripts/leak_scan.sh
 
       - name: Lint
         run: ruff check src tests

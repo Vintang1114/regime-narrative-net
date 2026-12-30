@@ -10,7 +10,7 @@ WINDOW ?= 60
 PYTHON ?= python3.14
 DEST   ?= $(HOME)/Desktop/Regime Dashboard.command
 
-.PHONY: help install lock key data check-data news score score-gemini news-test backup restore-latest baseline evaluate incremental crossasset markets extended boosting spells notify test app launcher mac-app daily-refresh-install daily-refresh-uninstall lint leak-scan clean
+.PHONY: help install lock key data check-data news score score-gemini news-test backup restore-latest baseline evaluate incremental crossasset markets extended boosting spells notify test app launcher mac-app daily-refresh-install daily-refresh-uninstall lint leak-scan hooks clean
 
 help:  ## Show available commands
 	@grep -E "^[a-z-]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -19,10 +19,11 @@ $(PY):
 	$(PYTHON) -m venv $(VENV)
 	@$(PY) -c 'import sys; sys.exit(sys.version_info < (3, 14))' || { rm -f $(PY); echo "Error: $(VENV) needs Python 3.14+; delete it and rerun with PYTHON=python3.14" >&2; exit 1; }
 
-install: $(PY)  ## Create .venv and install package + extras
+install: $(PY)  ## Create .venv and install package + extras, and the pre-push hook
 	$(PY) -m pip install --upgrade pip
 	$(PY) -m pip install -e ".[market,llm,dev]"
 	@test -f .env || cp .env.example .env
+	@$(MAKE) --no-print-directory hooks
 
 lock:  ## Pin exact installed versions to requirements.txt (rerun after upgrades)
 	@printf '%s\n' "# Exact versions tested with $$($(PY) -c 'import platform; print("Python", platform.python_version())')." \
@@ -109,16 +110,16 @@ daily-refresh-uninstall:  ## Remove the daily price refresh LaunchAgent
 lint:  ## Lint with ruff
 	$(PY) -m ruff check src tests
 
-leak-scan:  ## Fail if a tracked file holds an API key, token or private key (same check as CI)
-	@rc=0; out=$$(git grep -nIE \
-		-e 'AIza[0-9A-Za-z_-]{30,}' \
-		-e 'sk-ant-[0-9A-Za-z_-]{20,}' \
-		-e 'gh[pousr]_[0-9A-Za-z]{30,}' \
-		-e '-----BEGIN [A-Z ]*PRIVATE KEY-----') || rc=$$?; \
-	if [ $$rc -eq 0 ]; then printf '%s\n' "$$out" | cut -d: -f1,2; \
-		echo "Possible secret in the tracked files above. Remove it and rotate the key." >&2; exit 1; \
-	elif [ $$rc -ne 1 ]; then echo "git grep failed (exit $$rc)" >&2; exit $$rc; fi; \
-	echo "Leak scan: no matches."
+leak-scan:  ## Fail if a tracked file matches scripts/secret_patterns.txt (same check as CI)
+	@sh scripts/leak_scan.sh
+
+hooks:  ## Install scripts/pre-push as this clone's git pre-push hook (blocks secrets, .env, DuckDB)
+	@hooks_dir=$$(git rev-parse --git-path hooks) || exit 1; \
+	mkdir -p "$$hooks_dir"; dest="$$hooks_dir/pre-push"; \
+	if [ -f "$$dest" ] && ! cmp -s scripts/pre-push "$$dest"; then \
+		bak="$$dest.bak.$$(date +%Y%m%d%H%M%S)"; mv "$$dest" "$$bak"; \
+		echo "Kept the old pre-push hook as $$bak"; fi; \
+	cp scripts/pre-push "$$dest" && chmod +x "$$dest" && echo "Installed pre-push hook: $$dest"
 
 clean:  ## Remove caches (keeps data/ and .venv)
 	rm -rf .pytest_cache .ruff_cache build dist src/*.egg-info

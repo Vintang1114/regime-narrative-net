@@ -75,6 +75,17 @@ fold, averaged with weights equal to the fold's number of positive-negative pair
 class are skipped and counted. It is a post-hoc diagnostic with no range and no verdict. The
 pre-declared verdict stays on the pooled B − A difference and its 95% range.
 
+`incremental.py` also prints a **same-row check** (post-hoc diagnostic, no verdict) with three AUCs:
+(a) the raw `vol_spike_20d` score on exactly the days the logistic comparison scores, (b) model A's
+pooled logistic probability on those same days (the A number above), and (c) the raw score on the
+days the table scores, rebuilt inside the same run from the same returns. (a) vs (b) changes only the
+scoring, on identical days: a gap there comes from the per-fold logistic fits (refitted scale and
+intercept, and a constant prediction in folds whose training data hold no positive day). (a) vs (c)
+changes only the days, with the same raw score: both runs use the same aligned scores, folds and
+calm-day filter, so they should agree, and a gap would mean the row sets differ. The table's 0.791
+comes from a separate logged run; (c) matches it only if that run loaded the same first data day
+and universe.
+
 ## Research question
 
 > Does adding LLM narrative sentiment (Phi-4 run locally, with an optional devil's advocate)
@@ -159,7 +170,12 @@ cloud-synced, your database is uploaded to that service, so set it only if you w
    Bumping `PROMPT_VERSION` invalidates the cache on purpose. Each experiment is logged in `runs`
    with its git SHA and config.
 6. **No secrets in git.** Keys live only in a git-ignored `.env` and are read via `os.environ`.
-   The tests run with no keys and no network, and they guard both.
+   The tests run with no keys and no network, and they guard both. One list of key patterns,
+   `scripts/secret_patterns.txt`, drives the CI leak scan, `make leak-scan` and a versioned pre-push
+   hook. `make hooks` installs the hook (`make install` runs it). The hook blocks a push that adds a
+   matching line, a `.env` file or a DuckDB file. For private words that must stay out of a public
+   repo, list one regex per line in the untracked file `.git/info/blocked-terms` (case-insensitive).
+   The hook reads it if it is there.
 
 ## Ground truth and evaluation
 

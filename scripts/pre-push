@@ -1,0 +1,92 @@
+#!/bin/sh
+# Versioned pre-push hook. Install with `make hooks` (make install runs it too).
+#
+# Blocks a push when a pushed commit
+#   1. adds a line matching a pattern in scripts/secret_patterns.txt (the list CI and make leak-scan use),
+#   2. adds or changes a .env file (other than .env.example) or a DuckDB file, or
+#   3. adds a line (or a file path or commit message) matching an extra private term listed in the untracked file .git/info/blocked-terms
+#      (optional; one ERE per line, case-insensitive, # comments allowed). Keep private terms there,
+#      never in a tracked file.
+# Commit messages are checked against the secret patterns too.
+# Every pushed commit is checked against its first parent, so a secret added and later removed is
+# still caught. Only the commit and file name are printed, never the matching text.
+# Bypass (only if you are sure): git push --no-verify
+set -u
+
+remote="${1:-origin}"
+top=$(git rev-parse --show-toplevel) || exit 1
+patterns="$top/scripts/secret_patterns.txt"
+blocked=$(git rev-parse --git-path info/blocked-terms)
+case "$blocked" in /*) ;; *) blocked="$top/$blocked" ;; esac
+zero=0000000000000000000000000000000000000000
+empty_tree=$(git hash-object -t tree /dev/null)
+
+if [ ! -f "$patterns" ]; then
+	echo "pre-push: $patterns is missing; refusing to push unchecked." >&2
+	exit 1
+fi
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/pre-push.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT INT TERM
+grep -vE '^[[:space:]]*(#|$)' "$patterns" > "$tmp/secrets" || true
+: > "$tmp/terms"
+if [ -f "$blocked" ]; then
+	grep -vE '^[[:space:]]*(#|$)' "$blocked" > "$tmp/terms" || true
+fi
+
+fail=0
+report() {
+	echo "pre-push: $1" >&2
+	fail=1
+}
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+	[ "$local_sha" = "$zero" ] && continue   # deleting a remote branch adds nothing
+	case "$remote_sha" in
+	"$zero") range=$(git rev-list "$local_sha" --not --remotes="$remote") ;;
+	*)
+		if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+			range=$(git rev-list "$local_sha" --not "$remote_sha")
+		else
+			range=$(git rev-list "$local_sha" --not --remotes="$remote")
+		fi
+		;;
+	esac
+	for c in $range; do
+		short=$(git rev-parse --short "$c")
+		if git rev-parse -q --verify "$c^" >/dev/null; then base="$c^"; else base=$empty_tree; fi
+		git log -1 --format=%B "$c" > "$tmp/message"
+		if [ -s "$tmp/secrets" ] && grep -qE -f "$tmp/secrets" "$tmp/message"; then
+			report "$short has a possible secret in its commit message"
+		fi
+		if [ -s "$tmp/terms" ] && grep -qiE -f "$tmp/terms" "$tmp/message"; then
+			report "$short has a blocked private term in its commit message"
+		fi
+		git diff --no-ext-diff --no-renames --diff-filter=ACMRT --name-only "$base" "$c" > "$tmp/files"
+		while IFS= read -r f; do
+			case "$f" in
+			.env.example | */.env.example) ;;
+			.env | */.env | .env.* | */.env.*) report "$short adds $f (.env files hold keys and stay local)" ;;
+			*.duckdb | *.duckdb.wal | *.duckdb.tmp/*) report "$short adds $f (databases stay local)" ;;
+			esac
+			if [ -s "$tmp/terms" ] && printf '%s\n' "$f" | grep -qiE -f "$tmp/terms"; then
+				report "$short adds a file whose path has a blocked private term"
+			fi
+			git diff --no-ext-diff --no-color --no-renames -U0 "$base" "$c" -- "$f" \
+				| grep -E '^\+' | grep -vE '^\+\+\+ ' > "$tmp/added" || true
+			[ -s "$tmp/added" ] || continue
+			if [ -s "$tmp/secrets" ] && grep -qE -f "$tmp/secrets" "$tmp/added"; then
+				report "$short adds a possible secret in $f (pattern in scripts/secret_patterns.txt)"
+			fi
+			if [ -s "$tmp/terms" ] && grep -qiE -f "$tmp/terms" "$tmp/added"; then
+				report "$short adds a blocked private term in $f (listed in .git/info/blocked-terms)"
+			fi
+		done < "$tmp/files"
+	done
+done
+
+if [ "$fail" -ne 0 ]; then
+	echo "pre-push: push blocked. Rewrite the commits above, then push again." >&2
+	exit 1
+fi
+exit 0
