@@ -65,6 +65,7 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `config.py` | Settings read only from `os.environ` (and an optional `.env`) | ✅ |
 | `db.py` | DuckDB schema, point-in-time queries, LLM cache, run registry | ✅ |
 | `ingest.py` | Load prices (CSV/yfinance) and news (JSON) | ✅ |
+| `quality.py` | Data-quality guard after price ingest (`suspect_days`; skips hooks on a suspect day) | ✅ |
 | `checks.py` | Read-only data checks on the prices | ✅ |
 | `gdelt.py` | Download and filter GDELT headlines, four fixed batches a day | ✅ |
 | `labels.py` | Frozen ground-truth stress labels and regime-shift onsets | ✅ |
@@ -74,6 +75,7 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `incremental.py` | Does the DMD score add anything on top of volatility? | ✅ exploratory |
 | `boosting.py` | Fixed-spec gradient boosting warning model (needs the `ml` extra) | ✅ |
 | `episodes.py` | Sudden crashes vs. slow grinds in four past episodes | ✅ exploratory |
+| `markets.py` | The same warning models with QQQ, IWM, EEM, TLT, HYG and GLD as the target | ✅ |
 | `volatility.py` | Second target: SPY volatility over the next 20 days, with a HAR baseline | ✅ |
 | `uncertainty.py` | 95% ranges from block resampling | ✅ |
 | `llm_scout.py` | Prompting, cache-first scoring, signal timestamps | Phi-4 and Gemini work; Claude stubbed |
@@ -83,7 +85,6 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `notify.py` | Opt-in Mac notification when a warning model turns on | ✅ |
 | `macapp.py` | Native Mac window for the dashboard | ✅ |
 | `launchagent.py` | Opt-in weekday price refresh on a Mac | ✅ |
-| `quality.py` | Data-quality guard on refresh: flags suspect days, skips alerts and hooks for them | ✅ |
 | `backup.py` | Database backup after each price refresh (newest 7), and restore | ✅ |
 
 ## Leak-free methodology
