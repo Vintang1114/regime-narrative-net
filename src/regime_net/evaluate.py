@@ -1,0 +1,282 @@
+"""Walk-forward evaluation: does a score warn of regime-shift onsets out of sample?
+
+Protocol (the same for every model):
+
+* Each model produces one causal daily **score** (higher = more alarm). The score at ``t`` uses
+  only returns ``<= t``; the causality tests check this.
+* **Expanding window.** For a fold starting at row ``i``, the model learns an alert threshold
+  (the one that maximizes F1) from the training rows, then flags the next ``step`` rows as alerts.
+* **Same days.** Scores are first cut to the dates every model has (:func:`align_scores`), so all
+  models share the same training rows, folds and test days despite different warm-up lengths.
+* **Purge.** A target ``y_t`` looks ``horizon`` days ahead, so it is first known at
+  ``t + horizon``. Training therefore uses only rows ``< i - horizon``. Without this purge,
+  the last ``horizon`` training labels would leak the test period.
+* **Test start.** With ``EVAL_START_DATE`` set, test folds begin there. Use a date after the
+  LLM's training cutoff so the math and narrative models are compared on the same period.
+* Every model's walk-forward run is logged in the ``runs`` table, along with the label spec fingerprint.
+
+Models:
+* ``vol_spike_20d``: trivial baseline, the causal robust z-score of 20-day realized volatility.
+* ``hankel_dmd_shift``: :func:`regime_net.dmd.shift_score`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from scipy.stats import rankdata
+
+from regime_net import db, dmd, labels
+from regime_net.config import Settings
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class WalkForwardConfig:
+    min_train: int = 504          # ~2 trading years before the first test fold
+    step: int = 63                # ~1 quarter per test fold
+    test_start: date | None = None
+    dmd_window: int = 60
+    dmd_delays: int = 5
+    score_lookback: int = 252
+    score_min_periods: int = 60
+    vol_window: int = 20
+
+
+# --------------------------------------------------------------------------- scores
+
+
+def vol_spike_score(
+    ref_returns: pd.Series, window: int = 20, lookback: int = 252, min_periods: int = 60
+) -> pd.Series:
+    """Trivial baseline: how unusual today's 20-day realized vol is compared with the past year."""
+    rv = labels.realized_vol(ref_returns, window)
+    return dmd.causal_robust_z(rv, lookback, min_periods).rename("vol_spike_20d")
+
+
+def dmd_shift_score(returns: pd.DataFrame, cfg: WalkForwardConfig) -> pd.Series:
+    feats = dmd.baseline_features(returns, cfg.dmd_window, cfg.dmd_delays)
+    score = dmd.shift_score(feats, cfg.score_lookback, cfg.score_min_periods)["shift_score"]
+    return score.rename("hankel_dmd_shift")
+
+
+def align_scores(scores: dict[str, pd.Series]) -> dict[str, pd.Series]:
+    """Keep only the dates on which every model has a score."""
+    common = pd.concat(scores, axis=1, join="inner").dropna().index
+    return {name: s.loc[common] for name, s in scores.items()}
+
+
+# --------------------------------------------------------------------------- walk-forward core
+
+
+def _f1(alert: np.ndarray, y: np.ndarray) -> float:
+    tp = np.sum(alert & y)
+    denom = 2 * tp + np.sum(alert & ~y) + np.sum(~alert & y)
+    return float(2 * tp / denom) if denom else 0.0
+
+
+def fit_threshold(scores: pd.Series, target: pd.Series) -> float:
+    """Pick the alert threshold that maximizes F1 on the training data (ties go to the higher one).
+
+    With no positive labels in training, it falls back to the 95th percentile of training scores.
+    """
+    s_all = scores.dropna().to_numpy(dtype=float)
+    if s_all.size == 0:
+        return float("inf")
+    m = target.notna() & scores.notna()
+    s, y = scores[m].to_numpy(dtype=float), target[m].to_numpy(dtype=float) > 0.5
+    if not y.any():
+        return float(np.quantile(s_all, 0.95))
+    best_thr, best_f1 = float(np.quantile(s, 0.95)), -1.0
+    for thr in np.unique(np.quantile(s, np.linspace(0.50, 0.99, 50))):
+        f1 = _f1(s > thr, y)
+        if f1 >= best_f1:
+            best_thr, best_f1 = float(thr), f1
+    return best_thr
+
+
+def walk_forward(
+    score: pd.Series,
+    target: pd.Series,
+    horizon: int,
+    min_train: int = 504,
+    step: int = 63,
+    test_start: date | None = None,
+) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
+    """Expanding-window, purged walk-forward. Returns ``(oos_predictions, fold_records)``.
+
+    ``oos_predictions`` has columns ``score, y, threshold, alert, fold``; every row is out of sample.
+    """
+    df = pd.DataFrame({"score": score, "y": target.reindex(score.index)}).dropna(subset=["score"])
+    first = min_train
+    if test_start is not None:
+        first = max(first, int(df.index.searchsorted(pd.Timestamp(test_start))))
+    preds, folds = [], []
+    for k, i in enumerate(range(first, len(df), step)):
+        train = df.iloc[: max(i - horizon, 0)]          # purge rows whose target is unknown at i-1
+        test = df.iloc[i: i + step]
+        thr = fit_threshold(train["score"], train["y"])
+        preds.append(test.assign(threshold=thr, alert=test["score"] > thr, fold=k))
+        folds.append({
+            "fold": k, "train_end": df.index[i - 1], "test_start": test.index[0],
+            "test_end": test.index[-1], "n_train": len(train),
+            "n_train_pos": int((train["y"] > 0.5).sum()), "threshold": thr,
+        })
+    if not preds:
+        empty = pd.DataFrame(columns=["score", "y", "threshold", "alert", "fold"])
+        return empty, folds
+    return pd.concat(preds), folds
+
+
+# --------------------------------------------------------------------------- metrics
+
+
+def _auc(y: np.ndarray, s: np.ndarray) -> float:
+    n_pos, n_neg = int(y.sum()), int((~y).sum())
+    if n_pos == 0 or n_neg == 0:
+        return float("nan")
+    ranks = rankdata(s)
+    return float((ranks[y].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg))
+
+
+def score_predictions(
+    preds: pd.DataFrame, onsets: pd.Series, horizon: int
+) -> dict[str, float]:
+    """Out-of-sample metrics, both per day and per event.
+
+    The event metrics count onsets whose full ``horizon``-day warning window lies inside the
+    out-of-sample period. An onset is *caught* if any day in that window raised an alert.
+    ``lead_days`` is the gap between the first such alert and the onset.
+    """
+    m = preds["y"].notna()
+    y = preds.loc[m, "y"].to_numpy(dtype=float) > 0.5
+    a = preds.loc[m, "alert"].to_numpy(dtype=bool)
+    s = preds.loc[m, "score"].to_numpy(dtype=float)
+    tp, fp, fn = int(np.sum(a & y)), int(np.sum(a & ~y)), int(np.sum(~a & y))
+    precision = tp / (tp + fp) if tp + fp else float("nan")
+    recall = tp / (tp + fn) if tp + fn else float("nan")
+
+    alerts = preds["alert"].astype(bool)
+    idx = onsets.index
+    caught, leads, n_events = 0, [], 0
+    for pos in np.flatnonzero(onsets.to_numpy(dtype=bool)):
+        if pos < horizon:
+            continue
+        window = idx[pos - horizon: pos]
+        if not window.isin(preds.index).all():
+            continue
+        n_events += 1
+        hits = np.flatnonzero(alerts.reindex(window).to_numpy(dtype=bool))
+        if hits.size:
+            caught += 1
+            leads.append(horizon - int(hits[0]))
+    return {
+        "n_test_days": int(len(preds)),
+        "n_scored_days": int(m.sum()),
+        "base_rate": float(y.mean()) if y.size else float("nan"),
+        "alert_rate": float(alerts.mean()) if len(alerts) else float("nan"),
+        "precision": precision,
+        "recall": recall,
+        "f1": _f1(a, y) if y.size else float("nan"),
+        "auc": _auc(y, s),
+        "n_events": n_events,
+        "event_recall": caught / n_events if n_events else float("nan"),
+        "mean_lead_days": float(np.mean(leads)) if leads else float("nan"),
+    }
+
+
+# --------------------------------------------------------------------------- orchestration
+
+
+def run_evaluation(
+    con,
+    returns: pd.DataFrame,
+    cfg: WalkForwardConfig = WalkForwardConfig(),
+    spec: labels.LabelSpec = labels.FROZEN_SPEC,
+) -> dict[str, dict[str, Any]]:
+    """Score every model with walk-forward and log one ``runs`` row for each. Returns metrics by model."""
+    if spec.reference_symbol not in returns:
+        raise ValueError(f"reference symbol {spec.reference_symbol} not in returns")
+    ref = returns[spec.reference_symbol]
+    lab = labels.build_labels(ref, spec)
+
+    models = {
+        "vol_spike_20d": lambda: vol_spike_score(
+            ref, cfg.vol_window, cfg.score_lookback, cfg.score_min_periods),
+        "hankel_dmd_shift": lambda: dmd_shift_score(returns, cfg),
+    }
+    run_ids: dict[str, str] = {}
+    results: dict[str, dict[str, Any]] = {}
+    try:
+        for name in models:
+            config = {
+                "model": name, "walk_forward": asdict(cfg), "label_spec": asdict(spec),
+                "label_fingerprint": spec.fingerprint(), "universe": list(returns.columns),
+                "aligned_scores": True,
+            }
+            run_ids[name] = db.start_run(con, "walk_forward", config, test_start=cfg.test_start)
+
+        scores = align_scores({name: make_score() for name, make_score in models.items()})
+        for name, score in scores.items():
+            preds, folds = walk_forward(
+                score, lab["target"], spec.horizon, cfg.min_train, cfg.step, cfg.test_start
+            )
+            metrics = score_predictions(preds, lab["onset"], spec.horizon)
+            metrics.update(model=name, run_id=run_ids[name], n_folds=len(folds), folds=folds)
+            db.finish_run(
+                con, run_ids[name], metrics,
+                # Initial information cutoff; per-fold cutoffs are in metrics["folds"].
+                train_end=folds[0]["train_end"] if folds else None,
+                test_start=folds[0]["test_start"] if folds else None,
+            )
+            results[name] = metrics
+    except Exception:
+        for name, run_id in run_ids.items():
+            if name not in results:
+                db.finish_run(con, run_id, {"model": name}, status="failed")
+        raise
+    return results
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    settings = Settings.from_env()
+    parser = argparse.ArgumentParser(prog="regime-evaluate")
+    parser.add_argument("--db", type=Path, default=settings.db_path)
+    parser.add_argument("--window", type=int, default=60)
+    parser.add_argument("--delays", type=int, default=5)
+    parser.add_argument("--min-train", type=int, default=504)
+    parser.add_argument("--step", type=int, default=63)
+    parser.add_argument("--test-start", type=date.fromisoformat, default=settings.eval_start)
+    args = parser.parse_args(argv)
+    if args.test_start is None:
+        log.warning("EVAL_START_DATE not set: test folds start right after min_train. "
+                    "Set it past the LLM's training cutoff before comparing with narrative models.")
+
+    cfg = WalkForwardConfig(min_train=args.min_train, step=args.step, test_start=args.test_start,
+                            dmd_window=args.window, dmd_delays=args.delays)
+    con = db.connect(args.db)
+    try:
+        returns = db.load_log_returns(con, settings.universe)
+        if returns.empty:
+            raise SystemExit("No prices in DB. Run `make data` first.")
+        results = run_evaluation(con, returns, cfg)
+    finally:
+        con.close()
+
+    keys = ["auc", "precision", "recall", "f1", "alert_rate", "n_events", "event_recall",
+            "mean_lead_days", "n_folds"]
+    print(pd.DataFrame({m: {k: r[k] for k in keys} for m, r in results.items()}).round(3).to_string())
+
+
+if __name__ == "__main__":
+    main()

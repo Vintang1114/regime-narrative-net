@@ -1,0 +1,40 @@
+.DEFAULT_GOAL := help
+VENV   ?= .venv
+PY     := $(VENV)/bin/python
+START  ?= 2015-01-01
+WINDOW ?= 60
+
+.PHONY: help install data baseline evaluate test app lint clean
+
+help:  ## Show available commands
+	@grep -E "^[a-z]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
+
+$(PY):
+	python3 -m venv $(VENV)
+
+install: $(PY)  ## Create .venv and install package + extras
+	$(PY) -m pip install --upgrade pip
+	$(PY) -m pip install -e ".[market,dev]"
+	@test -f .env || cp .env.example .env
+
+data:  ## Download daily prices for the universe into DuckDB
+	$(PY) -m regime_net.ingest prices --yfinance --start $(START)
+
+baseline:  ## Run the pure-math rolling DMD baseline and log a run
+	$(PY) -m regime_net.dmd --window $(WINDOW)
+
+evaluate:  ## Walk-forward eval: 20d vol-spike baseline vs Hankel-DMD shift score
+	$(PY) -m regime_net.evaluate --window $(WINDOW)
+
+test:  ## Run the offline test suite (no keys, no network, no real DB)
+	$(PY) -m pytest
+
+app:  ## Launch the Streamlit dashboard
+	$(PY) -m streamlit run src/regime_net/app.py
+
+lint:  ## Lint with ruff
+	$(PY) -m ruff check src tests
+
+clean:  ## Remove caches (keeps data/ and .venv)
+	rm -rf .pytest_cache .ruff_cache build dist src/*.egg-info
+	find . -name __pycache__ -type d -prune -exec rm -rf {} +

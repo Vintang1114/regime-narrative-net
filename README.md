@@ -1,0 +1,107 @@
+# regime-narrative-net
+
+**Market Regime & Narrative Network.** An open-source, reproducible Python platform. It watches
+10–20 correlated assets and detects sudden **market regime shifts** with rolling-window
+**Dynamic Mode Decomposition (DMD)** and **correlation graphs**. It then tests whether
+**LLM-extracted narrative sentiment** improves on the pure-math baseline.
+
+## Research question
+
+> Does adding LLM narrative sentiment (Gemini Flash, with an optional Claude devil's advocate)
+> detect regime shifts better than DMD + correlation-graph features alone, **out of sample,
+> on data the LLM could not have seen in training**?
+
+## Architecture
+
+```
+ prices (yfinance/CSV) ──► ingest.py ──► DuckDB ◄── ingest.py ◄── news (JSON / feeds)
+                                          │  prices · news_events · sentiment_signals
+                                          │  llm_cache · runs
+             ┌────────────────────────────┼──────────────────────────────┐
+             ▼                            ▼                              ▼
+     dmd.py  (pure math)          llm_scout.py  (narrative)        app.py (Streamlit)
+     rolling DMD spectra          Gemini Flash scorer, cached by
+     correlation-graph stats      sha256(model, prompt_version, article_id)
+             └──────────── walk-forward evaluation (baseline vs. baseline+narrative) ──► runs
+```
+
+| Module | Purpose | Status |
+|---|---|---|
+| `config.py` | Settings read only from `os.environ` (and an optional `.env`) | Week 1 ✅ |
+| `db.py` | DuckDB schema, point-in-time queries, LLM cache, run registry | Week 1 ✅ |
+| `ingest.py` | Load prices (CSV/yfinance) and news (JSON) | Week 1 ✅ |
+| `labels.py` | Frozen ground-truth stress labels and regime-shift onsets | Week 2 ✅ |
+| `dmd.py` | Hankel DMD, auto rank (Gavish–Donoho), graph features, daily shift score | Week 2 ✅ |
+| `evaluate.py` | Purged expanding-window walk-forward, metrics, run logging | Week 2 ✅ |
+| `llm_scout.py` | Prompting, cache-first scoring, signal timestamps | Week 3 (provider calls stubbed) |
+| `app.py` | Dashboard | Week 4 (starter works) |
+
+## Leak-free methodology
+
+1. **Two clocks on every article.** `news_events.published_at` is when the source says it came
+   out. `ingested_at` is when *we* first saw it, and it is first-write-wins. A point-in-time
+   query (`db.news_as_of`) needs **both** to be at or before the decision time, minus an embargo.
+2. **Signals carry `available_at`.** This is `max(published_at, ingested_at) + embargo`. Models
+   join on `available_at` only. A signal at `t` can only affect the bar after `t`.
+3. **Post-cutoff evaluation.** The walk-forward test window (`EVAL_START_DATE`) must start after
+   the LLM's training-data cutoff. Otherwise the model may simply "remember" what happened.
+4. **Causal features.** A DMD or graph feature at `t` uses only returns at or before `t`.
+5. **Reproducible LLM calls.** Responses are cached under `sha256(model, prompt_version, article_id)`.
+   `GEMINI_MODEL` must be an exact model id; blank values and `latest` aliases are rejected.
+   Bumping `PROMPT_VERSION` invalidates the cache on purpose. Each experiment is logged in `runs`
+   with its git SHA and config.
+6. **No secrets in git.** Keys live only in a git-ignored `.env` and are read via `os.environ`.
+   The tests run with no keys and no network, and they guard both.
+
+## Ground truth and evaluation
+
+**Labels (`labels.py`, frozen as `stress-v1`).** A day counts as *stress* when SPY's drawdown from
+its trailing 252-day high is at most **−10%** (the standard "correction" definition) **or** its 21-day
+realized volatility is at least **30%** annualized (the realized analogue of the VIX-30 stress level).
+These are published conventions and were not fitted to any data. An *onset* is the first stress day
+after 21 calm days. The prediction target asks: *does an onset happen within the next 20 trading days?*
+It is defined on calm days only. A test pins the spec's fingerprint, so any change to a threshold
+has to be made on purpose.
+
+**Models compared**, each a single causal daily score:
+
+| Model | Score |
+|---|---|
+| `vol_spike_20d` | Trivial baseline: robust z-score of 20-day realized vol vs. the past year |
+| `hankel_dmd_shift` | Mean robust z-score of Hankel-DMD spectral-radius jumps, unstable-mode count, correlation-graph density and correlation eigenvalue gap |
+
+**Walk-forward.** All models are scored on identical days. Expanding training window, then the next quarter (63 days) predicted out of sample.
+Each fold learns only an alert threshold (best F1 on its training data). Training rows from the last
+20 days before each fold are **purged**, because their targets look into the test period. Reported
+metrics: AUC, daily precision/recall/F1, event recall and mean lead time. Each model's run is
+logged in `runs` with its config, label fingerprint and git SHA.
+
+## Setup (one command)
+
+```bash
+make install      # creates .venv, installs the package, copies .env.example → .env
+```
+
+Then:
+
+```bash
+make test         # offline test suite: no keys, no network, in-memory DuckDB
+make data         # download daily prices for the default 16-ETF universe
+make baseline     # Hankel-DMD + correlation-graph features and shift score
+make evaluate     # walk-forward: vol-spike baseline vs. DMD shift score, logged to `runs`
+make app          # Streamlit dashboard
+```
+
+LLM keys (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`) are needed only for the Week 3 narrative layer.
+Put them in `.env`, along with a pinned `GEMINI_MODEL`; that file is git-ignored.
+
+## Roadmap
+
+- **Week 1:** repo hygiene, schema, ingestion, offline tests ✅
+- **Week 2:** frozen regime labels, Hankel DMD + auto rank, shift score, walk-forward harness ✅
+- **Week 3:** ← *next*: Gemini Flash scoring + Claude devil's advocate, news ingestion from feeds
+- **Week 4:** walk-forward evaluation harness, dashboard, write-up
+
+## License
+
+[MIT](LICENSE)
