@@ -12,7 +12,8 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from regime_net import app, db, gdelt, narrative
+from regime_net import app, db, evaluate, gdelt, labels, narrative
+from regime_net.holdout import DEFAULT_END
 from regime_net.test_plan import PLAN
 
 APP = str(Path(app.__file__))
@@ -463,3 +464,70 @@ def test_app_without_plugin_has_no_extra_tab(run_app, synthetic_returns, tmp_pat
     _patch_registry(monkeypatch, [])
     at = _seeded_app(run_app, synthetic_returns, tmp_path)
     assert [t.label for t in at.tabs] == app.RESEARCH_TABS
+
+
+def _write_prices(path, rets):
+    levels = 100 * np.exp(rets.cumsum())
+    prices = levels.rename_axis(columns="symbol").stack().rename("adj_close").reset_index()
+    con = db.connect(path)
+    db.upsert_prices(con, prices.assign(open=1.0, high=1.0, low=1.0, close=1.0, volume=1,
+                                        source="synthetic"))
+    con.close()
+
+
+def _history_frames(at):
+    tab = at.tabs[app.TABS.index("Warning models")]
+    heads = [s.value for s in tab.subheader]
+    assert heads[-2:] == ["Past stress episodes", "By market condition (exploratory)"]
+    return tab, tab.dataframe[-2].value, tab.dataframe[-1].value
+
+
+def test_warning_tab_shows_past_episodes_and_conditions(run_app, synthetic_returns, tmp_path):
+    rets = synthetic_returns(n=1000, crash_at=850)
+    _write_prices(tmp_path / "test.duckdb", rets)
+    tab, episodes, regimes = _history_frames(run_app())
+    captions = [c.value for c in tab.caption]
+    assert any("20 trading days before each fixed past episode" in c and "Out-of-sample only" in c
+               and "2025-12-31" in c for c in captions)
+    assert any(c.startswith("EXPLORATORY") and "2025-12-31" in c for c in captions)
+
+    con = db.connect(tmp_path / "test.duckdb", read_only=True)
+    returns = db.load_log_returns(con)
+    con.close()
+    cfg = evaluate.WalkForwardConfig()
+    lab = labels.build_labels(returns["SPY"])
+    scores = evaluate.model_scores(returns, cfg, "SPY")
+    preds = {m: evaluate.walk_forward(s, lab["target"], 20, cfg.min_train, cfg.step)[0]
+             for m, s in scores.items()}
+    expected = evaluate.episode_table(preds, lab["onset"])
+    assert list(episodes.columns)[0] == "Onset"
+    assert list(episodes.columns)[1:3] == ["Volatility spike: warned?", "Volatility spike: first alert"]
+    pd.testing.assert_frame_equal(episodes, app.episode_view(expected), check_dtype=False)
+    assert len(regimes) == 3 and regimes.index.name == "Market condition"
+
+
+def test_history_tables_ignore_days_after_cut(run_app, synthetic_returns, tmp_path):
+    rets = synthetic_returns(n=1900, crash_at=800)
+    rets.index = pd.bdate_range("2019-01-01", periods=len(rets), name="ts")
+    assert rets.index[-1] > pd.Timestamp(DEFAULT_END)
+    _write_prices(tmp_path / "test.duckdb", rets)
+    _, episodes, regimes = _history_frames(run_app())
+
+    con = db.connect(tmp_path / "test.duckdb", read_only=True)
+    rets = db.load_log_returns(con)      # as the app sees them: the first day has no return
+    con.close()
+    con = db.connect()
+    evaluated = next(iter(evaluate.run_evaluation(con, rets).values()))
+    con.close()
+    pd.testing.assert_frame_equal(episodes, app.episode_view(evaluated["episodes"]), check_dtype=False)
+    pd.testing.assert_frame_equal(regimes, app.regime_view(evaluated["regimes"]), check_dtype=False)
+
+    cut = rets.loc[: pd.Timestamp(DEFAULT_END)]
+    cfg = evaluate.WalkForwardConfig()
+    lab = labels.build_labels(cut["SPY"])
+    scores = evaluate.model_scores(cut, cfg, "SPY")
+    preds = {m: evaluate.walk_forward(s, lab["target"], 20, cfg.min_train, cfg.step)[0]
+             for m, s in scores.items()}
+    short = app.history_tables(cut, cfg, labels.FROZEN_SPEC, lab, preds)
+    pd.testing.assert_frame_equal(short["episodes"], evaluated["episodes"])
+    pd.testing.assert_frame_equal(short["regimes"], evaluated["regimes"])

@@ -20,6 +20,7 @@ import streamlit as st
 
 from regime_net import db, evaluate, gdelt, labels, narrative, volatility
 from regime_net.config import Settings
+from regime_net.holdout import DEFAULT_END
 from regime_net.test_plan import PLAN, TestPlan
 
 MODEL_NAMES = {
@@ -108,7 +109,79 @@ def load_analysis(
         returns, volatility.dmd_signals(scores), volatility.vol_config(cfg), spec.reference_symbol
     )
     return {"labels": lab, "preds": preds, "metrics": metrics, "runs": runs, "vol": vol,
-            "fresh": fresh}
+            "fresh": fresh, **history_tables(returns, cfg, spec, lab, preds)}
+
+
+def history_tables(
+    returns: pd.DataFrame, cfg: evaluate.WalkForwardConfig, spec: labels.LabelSpec,
+    lab: pd.DataFrame, preds: dict[str, pd.DataFrame], end: date = DEFAULT_END,
+) -> dict[str, pd.DataFrame | None]:
+    """evaluate's episode table and exploratory regime breakdown, using only days up to ``end``.
+
+    Reuses the tab's predictions when the data stops by ``end``. Otherwise scores again on returns cut
+    at ``end``, exactly as ``evaluate.run_evaluation`` does, so later days cannot change either table.
+    """
+    last = pd.Timestamp(end)
+    returns = returns.loc[returns.index <= last]
+    if lab.index[-1] > last:
+        lab = labels.build_labels(returns[spec.reference_symbol], spec)
+        scores = evaluate.model_scores(returns, cfg, spec.reference_symbol)
+        preds = {name: evaluate.walk_forward(score, lab["target"], spec.horizon, cfg.min_train,
+                                             cfg.step, cfg.test_start)[0]
+                 for name, score in scores.items()}
+    if not preds or any(p.empty for p in preds.values()):
+        return {"episodes": None, "regimes": None}
+    episodes = evaluate.episode_table(preds, lab["onset"])
+    try:
+        regimes = evaluate.regime_breakdown(
+            preds, lab["target"], labels.realized_vol(returns[spec.reference_symbol], cfg.vol_window), end=end
+        )
+    except ValueError:
+        regimes = None
+    return {"episodes": episodes, "regimes": regimes}
+
+
+def episode_view(table: pd.DataFrame) -> pd.DataFrame:
+    """:func:`evaluate.episode_table` with readable column names: the onset, then per model."""
+    cols = {"onset": "Onset"}
+    for m, name in MODEL_NAMES.items():
+        cols[f"{m} warned"] = f"{name}: warned?"
+        cols[f"{m} first alert"] = f"{name}: first alert"
+    return table[[c for c in cols if c in table]].rename(columns=cols).rename_axis("Episode")
+
+
+def regime_view(table: pd.DataFrame) -> pd.DataFrame:
+    """:func:`evaluate.format_regimes` with readable column names."""
+    models = [m for m in MODEL_NAMES if f"{m} auc" in table]
+    cols = {f"{m} AUC": f"{MODEL_NAMES[m]} AUC" for m in models}
+    a, b = evaluate.REGIME_PAIR
+    cols[f"{a} - {b}"] = f"{MODEL_NAMES[a]} minus {MODEL_NAMES[b]} (AUC)"
+    cols.update(days="Days", positives="Days before a shift")
+    return evaluate.format_regimes(table, models).rename(columns=cols).rename_axis("Market condition")
+
+
+EPISODE_CAPTION = ("Did each model alert in the 20 trading days before each fixed past episode? "
+                   f"Out-of-sample only. Uses only days up to {DEFAULT_END.isoformat()}, the same cut as the "
+                   "evaluation; later days never change this table.")
+REGIME_CAPTION = ("EXPLORATORY: not pre-registered; every bucket is shown; do not draw conclusions from "
+                  "one bucket. Out-of-sample days split by 20-day SPY volatility, with cut points set on "
+                  "earlier data only. AUC with its 95% range in brackets. "
+                  f"Uses only days up to {DEFAULT_END.isoformat()}.")
+
+
+def show_history(result: dict[str, Any]) -> None:
+    st.subheader("Past stress episodes")
+    st.caption(EPISODE_CAPTION)
+    if result.get("episodes") is None:
+        st.info("Not enough out-of-sample history up to the cut-off date yet.")
+    else:
+        st.dataframe(episode_view(result["episodes"]))
+    st.subheader("By market condition (exploratory)")
+    st.caption(REGIME_CAPTION)
+    if result.get("regimes") is None:
+        st.info("Not enough out-of-sample history up to the cut-off date yet.")
+    else:
+        st.dataframe(regime_view(result["regimes"]))
 
 
 # The News test tab shows progress only. These queries count rows and read timestamps; they never read
@@ -563,6 +636,7 @@ def main() -> None:
             with st.expander(MODEL_NAMES[name], expanded=(i == 0)):
                 st.altair_chart(_line_chart(p.loc[start:, ["score", "threshold"]], spans,
                                             "score", "Score", ".2f", "threshold", height=200))
+        show_history(result)
 
     with vol:
         st.subheader("Predicting SPY volatility over the next 20 days")
