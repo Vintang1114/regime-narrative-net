@@ -11,7 +11,8 @@ Rules, per new day and universe symbol:
   daily log returns (only once that many returns exist);
 * zero or missing volume;
 * the reference symbol's close unchanged from its previous bar (a stale print);
-* no bar at all for that symbol on that day.
+* no bar at all for that symbol on that day. Days before a symbol's first stored bar (before it began
+  trading, e.g. HYG before 2007 in a run from 2005) are not checked: absence there is not missing data.
 """
 
 from __future__ import annotations
@@ -84,7 +85,10 @@ def check_days(
         sigma = ret.rolling(SIGMA_WINDOW, min_periods=SIGMA_WINDOW).std().shift(1)
         close = g["close"].fillna(g["adj_close"])
         prev_close = close.shift(1)
+        first_bar = g.index.min()
         for d in days:
+            if d < first_bar:     # before inception: nothing to check
+                continue
             if d not in g.index:
                 out.append(Suspect(d, symbol, MISSING))
                 continue

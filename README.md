@@ -75,6 +75,7 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `incremental.py` | Does the DMD score add anything on top of volatility? | ✅ exploratory |
 | `crossasset.py` | Do credit, dollar and stock-bond correlation features add anything on top of volatility? | ✅ exploratory |
 | `boosting.py` | Fixed-spec gradient boosting warning model (needs the `ml` extra) | ✅ |
+| `extended.py` | Same walk-forward from 2005, DMD universe = symbols with data over each fold (idea `extended-history`) | ✅ |
 | `episodes.py` | Sudden crashes vs. slow grinds in four past episodes | ✅ exploratory |
 | `markets.py` | The same warning models with QQQ, IWM, EEM, TLT, HYG and GLD as the target | ✅ |
 | `volatility.py` | Second target: SPY volatility over the next 20 days, with a HAR baseline | ✅ |
