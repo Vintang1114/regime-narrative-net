@@ -73,6 +73,7 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `evaluate.py` | Purged expanding-window walk-forward, metrics, chance check, run logging | ✅ |
 | `holdout.py` | Locks the 2026 holdout: one look per idea, reading rule written first ([log](docs/HOLDOUT_LOG.md)) | ✅ |
 | `incremental.py` | Does the DMD score add anything on top of volatility? | ✅ exploratory |
+| `crossasset.py` | Do credit, dollar and stock-bond correlation features add anything on top of volatility? | ✅ exploratory |
 | `boosting.py` | Fixed-spec gradient boosting warning model (needs the `ml` extra) | ✅ |
 | `episodes.py` | Sudden crashes vs. slow grinds in four past episodes | ✅ exploratory |
 | `markets.py` | The same warning models with QQQ, IWM, EEM, TLT, HYG and GLD as the target | ✅ |
