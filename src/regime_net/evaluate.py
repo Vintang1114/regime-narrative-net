@@ -647,9 +647,11 @@ def main(argv: Sequence[str] | None = None) -> None:
                         help="the one recorded holdout look for an idea listed in docs/HOLDOUT_LOG.md")
     args = parser.parse_args(argv)
     try:
-        check_holdout(args.end, args.holdout_look)
+        notice = check_holdout(args.end, args.holdout_look)
     except ValueError as e:
         parser.error(str(e))
+    if notice:
+        print(notice)
     if args.test_start is None:
         log.warning("EVAL_START_DATE not set: test folds start right after min_train. "
                     "Set it past the LLM's training cutoff before comparing with narrative models.")

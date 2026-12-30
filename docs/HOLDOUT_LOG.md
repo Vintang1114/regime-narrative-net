@@ -9,3 +9,39 @@ Research holdout looks for the warning models; one look per id, written here bef
 | vol_spike_persist3 | 2026-12-30 | Alert on day t only when the vol_spike_20d rule fired on each of the k=3 consecutive trading days t-2, t-1 and t, all judged against the same fold threshold vol_spike_20d learns in its own walk-forward fit (purged, frozen labels). Score for AUC: the minimum vol_spike_20d score over those 3 days. k=3 is fixed in advance and never varied; no other parameter is fitted. Development run uses data through 2025-12-31 only. | | |
 | incremental-dmd-over-vol | 2026-12-30 | Does hankel_dmd_shift add warning value on top of vol_spike_20d? Two logistic regressions (numpy, L2 penalty C=1.0, features standardized on each fold's training rows, intercept not penalized, no tuning): A = vol_spike_20d only, B = vol_spike_20d + hankel_dmd_shift. Fitted inside evaluate's purged expanding walk-forward folds (same aligned days, min_train, step, test_start, horizon purge), so each fold trains only on past rows. Metric: pooled out-of-sample AUC of B minus A, with a paired circular block-bootstrap 95% range (regime_net.uncertainty, 60-day blocks, 2000 resamples, seed 0). DMD adds value only if the range is above 0. Frozen label spec; data through 2025-12-31 (holdout.DEFAULT_END). Run: python -m regime_net.incremental | | |
 | episode-speed | 2026-12-30 | EXPLORATORY (4 episodes; no strategy from it). Classify each fixed episode in evaluate.EPISODES by SPY's fall speed. SPY level = exp(cumulative sum of SPY daily log returns); inside the episode (its trading days from first to last day, inclusive), drawdown on each day = level / running maximum of the level since the episode's first trading day - 1. The trough is the first day with the most negative drawdown. "sudden" if the trough is at most 15 trading days after the episode's first trading day (offset 0..15), otherwise "slow". Per class, report each warning model's episode warn rate from evaluate.episode_table (episodes marked "yes" / episodes marked "yes" or "no"; "not in test period" excluded) and the median lead days over warned episodes (trading days from the model's first alert, which for a warned episode lies in the warning span, to the onset). Rule, 15 days and metrics fixed before any output is seen; never varied. Data through 2025-12-31 (holdout.DEFAULT_END). Run: python -m regime_net.episodes | | |
+
+## Reading rule
+
+Written 2026-12-30, before any holdout look. It applies to every id above and to every id added later.
+`regime-evaluate --holdout-look` refuses an id that has no line under "Per idea" below.
+
+- **One metric, one direction.** Each idea's line names the single metric its look is judged on and
+  which way counts as success. Everything else the run prints is secondary and cannot turn a miss into
+  a success.
+- **Success** means the whole 95% range is on the stated side of the stated bound (for a difference,
+  above 0). Ranges are the ones the code already computes: the paired circular block range
+  (`regime_net.uncertainty`, 60-day blocks, 2000 resamples, seed 0) for AUC and AUC differences, and
+  the Wilson range for event recall. A range on the other side is "wrong direction", not a success,
+  and its sign is not flipped.
+- **Inconclusive:** a range that includes the bound. Any claim about events (event recall, warned
+  onsets) is also inconclusive when fewer than 5 label onsets are scored in the look, whatever the
+  range shows: a 1/1 or 2/2 is not a win. The floor of 5 is fixed here.
+- **Always report** the number of scored onsets, the metric and its range, and the verdict, whichever
+  way it goes. The result cell above gets the verdict and the look date.
+- **No re-looks.** One look per id. No second look, new variant or new id built to retry an idea after
+  its look, inconclusive ones included.
+- **Out of sample, not blind.** The dashboard's live status cards and notifications have shown 2026
+  prices and alerts since 2026, so a look is out of sample for every model but not unseen by people.
+- This rule covers only the warning-model looks in this file. The news test keeps its own rule in
+  [TEST_PLAN.md](TEST_PLAN.md) (97.5% range, two looks) and the frozen label spec is unchanged.
+
+### Per idea
+
+- `vol_spike_persist3`: metric `auc_gain` of vol_spike_persist3 (its AUC minus vol_spike_20d's AUC on
+  the same holdout days, paired block range); success if the range is above 0. Event recall is
+  secondary, reported with onset count and Wilson range, and inconclusive under 5 onsets.
+- `incremental-dmd-over-vol`: metric pooled out-of-sample AUC of B minus A as written in its rules;
+  success if the paired block range is above 0.
+- `episode-speed`: exploratory, no success verdict. All four episodes precede 2026, so a holdout look
+  adds no episode; if one is run it is reported as descriptive only and every event claim is
+  inconclusive (4 episodes, under the floor of 5).

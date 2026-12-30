@@ -118,14 +118,67 @@ def test_holdout_log_is_public_and_no_idea_has_looked_yet():
     assert all(not r["holdout look date"] and not r["result"] for r in ideas.values())
 
 
+IDEAS = ("## Ideas\n\n| id | date written | rules | holdout look date | result |\n"
+         "|----|----|----|----|----|\n| a | 2026-12-30 | r | | |\n"
+         "| b | 2026-12-30 | r | 2027-01-02 | x |\n| c | 2026-12-30 | r | | |\n")
+RULES = ("\n## Reading rule\n\n- `c`: not a per-idea line (wrong section)\n\n### Per idea\n\n"
+         "- `a`: metric auc_gain; success if the range\n  is above 0.\n- `b`: metric x.\n"
+         "<!--\n- `c`: commented out\n-->\n")
+
+
 def test_check_holdout_accepts_logged_unused_id(tmp_path):
     log = tmp_path / "HOLDOUT_LOG.md"
-    log.write_text("## Ideas\n\n| id | date written | rules | holdout look date | result |\n"
-                   "|----|----|----|----|----|\n| a | 2026-12-30 | r | | |\n"
-                   "| b | 2026-12-30 | r | 2027-01-02 | x |\n")
-    assert holdout.logged_idea_ids(log) == {"a", "b"}
-    holdout.check_holdout(date(2026, 3, 1), "a", log)
+    log.write_text(IDEAS + RULES)
+    assert holdout.logged_idea_ids(log) == {"a", "b", "c"}
+    notice = holdout.check_holdout(date(2026, 3, 1), "a", log)
+    assert "metric auc_gain; success if the range is above 0." in notice
+    assert "no re-looks" in notice and f"fewer than {holdout.MIN_ONSETS}" in notice
     with pytest.raises(ValueError, match="already had"):
         holdout.check_holdout(date(2026, 3, 1), "b", log)
     with pytest.raises(ValueError, match="needs --end"):
         holdout.check_holdout(date(2025, 12, 31), "a", log)
+    assert holdout.check_holdout(date(2025, 12, 31), None, log) is None
+
+
+def test_check_holdout_refuses_idea_without_reading_rule(tmp_path):
+    log = tmp_path / "HOLDOUT_LOG.md"
+    log.write_text(IDEAS + RULES)
+    assert holdout.reading_rules(log) == {"a": "metric auc_gain; success if the range is above 0.",
+                                          "b": "metric x."}
+    with pytest.raises(ValueError, match="no reading rule"):
+        holdout.check_holdout(date(2026, 3, 1), "c", log)
+    log.write_text(IDEAS)
+    with pytest.raises(ValueError, match="no reading rule"):
+        holdout.check_holdout(date(2026, 3, 1), "a", log)
+
+
+def test_every_logged_idea_has_a_reading_rule():
+    text = holdout.HOLDOUT_LOG.read_text()
+    assert "## Reading rule" in text and "### Per idea" in text
+    rules = holdout.reading_rules()
+    assert set(rules) == holdout.logged_idea_ids()
+    assert {"vol_spike_persist3", "incremental-dmd-over-vol", "episode-speed"} <= set(rules)
+    assert holdout.MIN_ONSETS == 5 and "fewer than 5 label onsets" in text
+
+
+@pytest.mark.parametrize(("lo", "hi", "n", "want"), [
+    (0.01, 0.2, 3, "inconclusive"),        # 3 onsets: below the floor whatever the range
+    (0.01, 0.2, 5, "success"),
+    (0.01, 0.2, None, "success"),
+    (-0.1, 0.2, 9, "inconclusive"),
+    (0.0, 0.2, 9, "inconclusive"),
+    (-0.3, -0.1, None, "wrong direction"),
+    (float("nan"), float("nan"), None, "inconclusive"),
+])
+def test_verdict_follows_reading_rule(lo, hi, n, want):
+    assert holdout.verdict(lo, hi, n_onsets=n) == want
+
+
+def test_cli_prints_reading_rule_before_look(no_db, capsys, monkeypatch, tmp_path):
+    log = tmp_path / "HOLDOUT_LOG.md"
+    log.write_text(IDEAS + RULES)
+    real = holdout.check_holdout
+    monkeypatch.setattr(evaluate, "check_holdout", lambda end, look: real(end, look, log))
+    with pytest.raises(AssertionError, match="opened a database"):
+        evaluate.main(["--db", str(no_db / "never.duckdb"), "--end", "2026-03-01", "--holdout-look", "a"])
+    assert "success if the range is above 0." in capsys.readouterr().out
