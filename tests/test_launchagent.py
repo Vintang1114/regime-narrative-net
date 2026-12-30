@@ -34,7 +34,11 @@ def test_plist_runs_ingest_weekdays_at_1830(setup):
     repo, venv, home = setup
     p = la.build_plist(repo, venv, home)
     assert p["Label"] == "com.regime-narrative-net.daily-refresh"
-    assert p["ProgramArguments"] == [str(venv / "bin" / "regime-ingest"), "prices", "--yfinance"]
+    assert p["ProgramArguments"][:2] == ["/bin/sh", "-c"] and len(p["ProgramArguments"]) == 3
+    script = p["ProgramArguments"][2]
+    assert script == (f"{venv}/bin/regime-ingest prices --yfinance; "
+                      f"echo $? > {home}/Library/Logs/regime-narrative-net/last-refresh-exit; "
+                      f"{venv}/bin/python -m regime_net.freshness --alert")
     assert p["WorkingDirectory"] == str(repo)
     assert p["StartCalendarInterval"] == [{"Weekday": d, "Hour": 18, "Minute": 30} for d in range(1, 6)]
     log = home / "Library" / "Logs" / "regime-narrative-net" / "daily-refresh.log"
@@ -95,3 +99,21 @@ def test_mac_app_does_not_install_the_agent():
     assert "launchagent" not in (ROOT / "scripts" / "build_mac_app.sh").read_text()
     assert re.search(r"^daily-refresh-install:.*\n\t.*launchagent install", makefile, re.M)
     assert re.search(r"^daily-refresh-uninstall:.*\n\t.*launchagent uninstall", makefile, re.M)
+
+
+def test_refresh_script_quotes_paths_and_records_exit_code(tmp_path):
+    """Run the real /bin/sh script against stand-in executables in a path with spaces and a quote."""
+    venv, home = tmp_path / "my venv's dir", tmp_path / "home dir"
+    bin_ = venv / "bin"
+    bin_.mkdir(parents=True)
+    la.log_dir(home).mkdir(parents=True)
+    calls = tmp_path / "calls.txt"
+    (bin_ / "regime-ingest").write_text(f"#!/bin/sh\necho ingest \"$@\" >> '{calls}'\nexit 3\n")
+    (bin_ / "python").write_text(f"#!/bin/sh\necho python \"$@\" >> '{calls}'\n")
+    for exe in bin_.iterdir():
+        exe.chmod(0o755)
+    args = la.build_plist(tmp_path, venv, home)["ProgramArguments"]
+    subprocess.run(args, check=True, timeout=10)
+    assert (la.log_dir(home) / la.EXIT_NAME).read_text().strip() == "3"
+    assert calls.read_text().splitlines() == ["ingest prices --yfinance",
+                                              "python -m regime_net.freshness --alert"]

@@ -2,8 +2,10 @@
 
 Writes a LaunchAgent plist to ``~/Library/LaunchAgents`` that runs ``regime-ingest prices --yfinance``
 from the repo's virtualenv at 18:30 local time on weekdays, with the repo as the working directory so
-the ingest loads ``.env`` itself (REGIME_NOTIFY, REGIME_POST_INGEST, ...). The plist holds paths only,
-never an environment variable or a secret. ``make mac-app`` never installs it.
+the ingest loads ``.env`` itself (REGIME_NOTIFY, REGIME_POST_INGEST, ...). The ingest's exit code goes
+to ``last-refresh-exit`` in the log folder, then ``python -m regime_net.freshness --alert`` sends a
+missed-refresh notification if needed. The plist holds paths only, never an environment variable or a
+secret. ``make mac-app`` never installs it.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from __future__ import annotations
 import argparse
 import os
 import plistlib
+import shlex
 import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -20,6 +23,7 @@ LABEL = "com.regime-narrative-net.daily-refresh"
 HOUR, MINUTE = 18, 30
 WEEKDAYS = (1, 2, 3, 4, 5)   # launchd: 0 and 7 are Sunday
 LOG_NAME = "daily-refresh.log"
+EXIT_NAME = "last-refresh-exit"   # the ingest's exit code from the last scheduled run
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -32,12 +36,25 @@ def log_dir(home: Path) -> Path:
     return home / "Library" / "Logs" / "regime-narrative-net"
 
 
+def schedule_words() -> str:
+    return f"weekdays at {HOUR}:{MINUTE:02d}"
+
+
+def refresh_command(venv: Path, home: Path) -> str:
+    """The ``/bin/sh -c`` script: ingest, record its exit code, then the missed-refresh check."""
+    q = shlex.quote
+    bin_ = venv / "bin"
+    return (f"{q(str(bin_ / 'regime-ingest'))} prices --yfinance; "
+            f"echo $? > {q(str(log_dir(home) / EXIT_NAME))}; "
+            f"{q(str(bin_ / 'python'))} -m regime_net.freshness --alert")
+
+
 def build_plist(repo: Path, venv: Path, home: Path) -> dict[str, Any]:
     """The LaunchAgent as a dict: the template with this machine's absolute paths filled in."""
     log = str(log_dir(home) / LOG_NAME)
     return {
         "Label": LABEL,
-        "ProgramArguments": [str(venv / "bin" / "regime-ingest"), "prices", "--yfinance"],
+        "ProgramArguments": ["/bin/sh", "-c", refresh_command(venv, home)],
         "WorkingDirectory": str(repo),
         "StartCalendarInterval": [{"Weekday": d, "Hour": HOUR, "Minute": MINUTE} for d in WEEKDAYS],
         "StandardOutPath": log,
@@ -87,7 +104,7 @@ def main(argv: Sequence[str] | None = None, run: Runner = subprocess.run) -> Non
     repo = args.repo.resolve()
     if args.action == "install":
         path = install(repo, (args.venv or repo / ".venv").absolute(), args.home, run)
-        print(f"Installed: {path}\nRuns weekdays at {HOUR}:{MINUTE:02d}; "
+        print(f"Installed: {path}\nRuns {schedule_words()}; "
               f"log in {log_dir(args.home) / LOG_NAME}")
     elif uninstall(args.home, run):
         print(f"Removed: {plist_path(args.home)}")

@@ -18,7 +18,18 @@ import duckdb
 import pandas as pd
 import streamlit as st
 
-from regime_net import db, evaluate, gdelt, incremental, labels, narrative, uncertainty, volatility
+from regime_net import (
+    db,
+    evaluate,
+    freshness,
+    gdelt,
+    incremental,
+    labels,
+    launchagent,
+    narrative,
+    uncertainty,
+    volatility,
+)
 from regime_net.config import Settings
 from regime_net.holdout import DEFAULT_END
 from regime_net.test_plan import PLAN, TestPlan
@@ -647,7 +658,7 @@ MODEL_HELP = {
                         "is compared with the past year.",
     "dmd_recon_error": "How unusual today's DMD fit error is compared with the past year.",
 }
-RESEARCH_TABS = ["Overview", "Warning models", "Research findings", "Volatility", "News test",
+RESEARCH_TABS = ["Overview", "Warning models", "Research findings", "Volatility", "News test", "Health",
                  "Runs & data"]
 log = logging.getLogger(__name__)
 PLUGIN_GROUP = "regime_net.dashboard_tabs"   # installed packages may register an extra tab here
@@ -891,6 +902,60 @@ def show_runs(fresh: dict[str, Any], runs: pd.DataFrame, today: date | None = No
     })
 
 
+BACKUP_MAX_AGE = 7   # calendar days before the newest backup counts as old
+
+
+def health_rows(s: freshness.Status, installed: bool) -> list[tuple[bool, str]]:
+    """(ok, sentence) for each Health check, in the order shown."""
+    rows = []
+    if s.latest is None:
+        rows.append((False, f"No price data could be read ({s.db_error or 'empty database'})."))
+    elif s.behind == 0:
+        rows.append((True, f"Prices are up to date (latest {s.latest:%d %b %Y})."))
+    else:
+        days = f"{s.behind} trading day{'s' if s.behind != 1 else ''}"
+        rows.append((not s.stale, f"Prices are {days} behind (latest {s.latest:%d %b %Y})."))
+    when = f" on {s.refreshed_at:%d %b %Y, %H:%M}" if s.refreshed_at else ""
+    if s.exit_code is None:
+        rows.append((False, "No scheduled refresh has recorded a result yet."))
+    elif s.refresh_errored:
+        rows.append((False, f"The last scheduled refresh{when} failed (exit code {s.exit_code}). "
+                            "See the daily-refresh log."))
+    else:
+        rows.append((True, f"The last scheduled refresh{when} finished without errors."))
+    schedule = launchagent.schedule_words()
+    rows.append((True, f"The daily refresh is installed and runs {schedule}.") if installed else
+                (False, f"The daily refresh is not installed. `make daily-refresh-install` runs it "
+                        f"{schedule}."))
+    rows.append((False, "The latest price day looks suspect: " + "; ".join(s.suspect) + ".") if s.suspect
+                else (True, "The latest price day passed the data-quality checks."))
+    n = len(s.suspect_recent)
+    if n:
+        dates = ", ".join(f"{d:%d %b}" for d, _ in s.suspect_recent)
+        rows.append((False, f"{n} suspect price day{'s' if n != 1 else ''} in the last "
+                            f"{freshness.SUSPECT_WINDOW} days: {dates}."))
+    else:
+        rows.append((True, f"No suspect price days in the last {freshness.SUSPECT_WINDOW} days."))
+    if s.backup is None:
+        rows.append((False, "No backup found yet."))
+    else:
+        age = (s.today - s.backup_date).days if s.backup_date else None
+        made = f" ({s.backup_date:%d %b %Y})" if s.backup_date else ""
+        rows.append((age is not None and age <= BACKUP_MAX_AGE, f"Newest backup: {s.backup}{made}."))
+    return rows
+
+
+def show_health(db_path: Path, home: Path | None = None, today: date | None = None) -> None:
+    """Read-only checks of the refresh pipeline, one plain sentence each."""
+    home = home or Path.home()
+    s = freshness.status(db_path, today, home)
+    st.subheader("Is the refresh pipeline healthy?")
+    st.caption("Read-only checks. The daily refresh alerts on your Mac when prices fall more than "
+               f"{freshness.MAX_BEHIND} trading days behind or the refresh fails.")
+    for ok, text in health_rows(s, launchagent.plist_path(home).exists()):
+        st.markdown(f"{'✅' if ok else '⚠️'} {text}")
+
+
 def main() -> None:
     settings = Settings.from_env()
     st.set_page_config(page_title="Regime Narrative Net", layout="wide")
@@ -938,7 +1003,7 @@ def main() -> None:
     show_today(today_summary(result["fresh"]["last_price"], {**preds, **result["extra_preds"]},
                              date.today()),
                today_chart(result["close"], None if base is None else base["alert"]))
-    overview, warnings, findings, vol, news, *plugin_tab, runs = st.tabs(TABS)
+    overview, warnings, findings, vol, news, health, *plugin_tab, runs = st.tabs(TABS)
 
     with overview:
         st.markdown("This dashboard tracks whether the market is calm or under stress, and whether "
@@ -997,6 +1062,9 @@ def main() -> None:
                 st.warning("The database is in use by another command. Reload this page when it finishes.")
         except duckdb.CatalogException:
             st.info("This database has no news tables yet. Run `make news` to collect headlines.")
+
+    with health:
+        show_health(path)
 
     if PLUGIN:
         with plugin_tab[0]:

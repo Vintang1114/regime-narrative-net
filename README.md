@@ -82,11 +82,12 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `llm_scout.py` | Prompting, cache-first scoring, signal timestamps | Phi-4 and Gemini work; Claude stubbed |
 | `narrative.py` | Daily news signal and the planned test | Built; result locked until the planned look |
 | `test_plan.py` | Frozen settings of the [test plan](docs/TEST_PLAN.md) | ✅ |
-| `app.py` | Dashboard: today's status, warning models, volatility, news-test progress, runs | ✅ |
+| `app.py` | Dashboard: today's status, warning models, volatility, news-test progress, health, runs | ✅ |
 | `notify.py` | Opt-in Mac notification when a warning model turns on | ✅ |
 | `macapp.py` | Native Mac window for the dashboard | ✅ |
 | `launchagent.py` | Opt-in weekday price refresh on a Mac | ✅ |
 | `backup.py` | Database backup after each price refresh (newest 7), and restore | ✅ |
+| `freshness.py` | Missed-refresh check: Mac alert when prices are stale or the refresh failed; Health tab | ✅ |
 
 ## Leak-free methodology
 

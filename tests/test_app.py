@@ -14,7 +14,18 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from regime_net import app, db, evaluate, gdelt, incremental, labels, narrative, volatility
+from regime_net import (
+    app,
+    db,
+    evaluate,
+    freshness,
+    gdelt,
+    incremental,
+    labels,
+    launchagent,
+    narrative,
+    volatility,
+)
 from regime_net.holdout import DEFAULT_END
 from regime_net.test_plan import PLAN
 
@@ -448,7 +459,7 @@ def test_plugin_tab_goes_before_runs_tab(monkeypatch):
     _patch_registry(monkeypatch, [types.SimpleNamespace(name="fake", load=lambda: fake)])
     assert app.load_plugin() is fake
     assert app.tab_labels(fake) == ["Overview", "Warning models", "Research findings", "Volatility",
-                                    "News test", "Plugin tab", "Runs & data"]
+                                    "News test", "Health", "Plugin tab", "Runs & data"]
 
 
 def test_plugin_tab_shown_in_app(run_app, synthetic_returns, tmp_path, monkeypatch):
@@ -845,3 +856,36 @@ def test_all_alert_model_has_chance_p_of_one():
     chance = app.chance_table(preds, pd.DataFrame({"target": target, "onset": onsets}))
     assert chance.loc["vol_spike_20d", "event_recall_p"] == 1.0
     assert app.chance_text(chance.loc["vol_spike_20d"]).endswith("catches about 100% (p=1.000)")
+
+
+def test_health_rows_plain_language():
+    s = freshness.Status(today=date(2026, 12, 29), latest=date(2026, 12, 22), behind=3, exit_code=1,
+                         suspect=["SPY: zero or missing volume"], suspect_recent=[(date(2026, 12, 22), 1)])
+    rows = app.health_rows(s, installed=False)
+    assert [ok for ok, _ in rows] == [False] * 6
+    text = " ".join(t for _, t in rows)
+    assert "3 trading days behind" in text and "exit code 1" in text
+    assert "make daily-refresh-install" in text and "weekdays at 18:30" in text
+    assert "SPY: zero or missing volume" in text and "1 suspect price day in the last 30 days" in text
+    good = freshness.Status(today=date(2026, 12, 29), latest=date(2026, 12, 29), behind=0, exit_code=0,
+                            backup="regime-2026-12-29.duckdb", backup_date=date(2026, 12, 29))
+    assert all(ok for ok, _ in app.health_rows(good, installed=True))
+
+
+def test_health_tab_in_app(run_app, synthetic_returns, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    plist = launchagent.plist_path(home)
+    plist.parent.mkdir(parents=True)
+    plist.write_bytes(b"")
+    freshness.exit_file(home).parent.mkdir(parents=True)
+    freshness.exit_file(home).write_text("0\n")
+    at = _seeded_app(run_app, synthetic_returns, tmp_path)
+    labels = [t.label for t in at.tabs]
+    assert labels.index("Health") == labels.index("News test") + 1
+    tab = at.tabs[app.TABS.index("Health")]
+    rows = [m.value for m in tab.markdown]
+    assert len(rows) == 6 and all(r.startswith(("✅", "⚠️")) for r in rows)
+    assert any(r.startswith("✅") and "installed and runs weekdays at 18:30" in r for r in rows)
+    assert any(r.startswith("✅") and "finished without errors" in r for r in rows)
+    assert any(r.startswith("⚠️") and "trading days behind" in r for r in rows)   # old synthetic prices
