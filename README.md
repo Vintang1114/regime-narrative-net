@@ -99,6 +99,12 @@ The follow-up is `rankaddon.py` (`make rankaddon`, post-hoc, declared in `docs/H
 the raw volatility score and of the DMD or cross-asset scores, on the same days as the comparisons
 above, after checking that the volatility percentile alone reproduces the raw volatility AUC.
 
+Result (run once, 30 Dec 2026, data 2017–2025): the check failed. The volatility percentile alone scored
+AUC 0.754 against 0.791 for the raw score, a gap of 0.037 where at most 0.01 was allowed. So, as
+declared, there is no verdict on either add-on. The method will not be retuned (for example with a
+different window), because that would choose the method after seeing the result. Whether DMD or
+cross-asset features add to raw volatility remains open.
+
 ## Research question
 
 > Does adding LLM narrative sentiment (Phi-4 run locally, with an optional devil's advocate)
