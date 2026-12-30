@@ -1,7 +1,11 @@
 """Generic post-ingest hook group: runs registered hooks, never lets one fail the ingest."""
 from __future__ import annotations
 
+import importlib.metadata
+import os
 import types
+
+import pytest
 
 from regime_net import ingest
 
@@ -32,3 +36,24 @@ def test_failing_hook_is_logged_not_raised(monkeypatch, tmp_path, caplog):
 def test_no_hooks_is_fine(monkeypatch, tmp_path):
     _eps(monkeypatch, [])
     assert ingest.run_post_ingest_hooks(tmp_path / "x.duckdb") == 0
+
+
+@pytest.fixture(scope="module")
+def owner_machine():
+    """An owner's setup: flag exported and a hook installed. Module scope precedes autouse isolation."""
+    calls = []
+    hook = types.SimpleNamespace(name="owner", load=lambda: calls.append)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("REGIME_POST_INGEST", "1")
+        mp.setattr(importlib.metadata, "entry_points", lambda **_k: [hook])
+        yield calls
+
+
+def test_default_ingest_calls_no_owner_hook(owner_machine, tmp_path):
+    assert "REGIME_POST_INGEST" not in os.environ
+    assert importlib.metadata.entry_points(group=ingest.POST_INGEST_GROUP) == []
+    csv = tmp_path / "p.csv"
+    csv.write_text("date,symbol,open,high,low,close,adj_close,volume\n"
+                   "2024-01-02,SPY,1,1,1,1,1,1\n")
+    ingest.main(["prices", "--csv", str(csv), "--db", str(tmp_path / "x.duckdb")])
+    assert owner_machine == []

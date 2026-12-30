@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
+import os
 import socket
 from pathlib import Path
 
@@ -10,7 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from regime_net import db
+from regime_net import db, ingest
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SECRET_VARS = ("GEMINI_API_KEY", "ANTHROPIC_API_KEY")
@@ -27,6 +29,26 @@ def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(socket.socket, "connect", _blocked)
     monkeypatch.setattr(socket, "create_connection", _blocked)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the owner's REGIME_* variables, ``.env`` and installed post-ingest hooks out of every test.
+
+    A test that needs one of these sets it itself.
+    """
+    for var in [v for v in os.environ if v.startswith("REGIME_")]:
+        monkeypatch.delenv(var)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *_a, **_k: False)
+
+    real_entry_points = importlib.metadata.entry_points
+
+    def _entry_points(**params):
+        if params.get("group") == ingest.POST_INGEST_GROUP:
+            return []
+        return real_entry_points(**params)
+
+    monkeypatch.setattr(importlib.metadata, "entry_points", _entry_points)
 
 
 @pytest.fixture
