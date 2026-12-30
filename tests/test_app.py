@@ -12,7 +12,7 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from regime_net import app, db, evaluate, gdelt, incremental, labels, narrative
+from regime_net import app, db, evaluate, gdelt, incremental, labels, narrative, volatility
 from regime_net.holdout import DEFAULT_END
 from regime_net.test_plan import PLAN
 
@@ -626,3 +626,92 @@ def test_findings_empty_state():
 
     at = AppTest.from_function(script).run()
     assert not at.exception and "no SPY prices" in at.info[0].value
+
+
+# --------------------------------------------------------------------------- holdout cut on performance
+
+
+def _expected_performance(rets):
+    """Metrics and volatility results computed independently on returns cut at DEFAULT_END."""
+    cut = rets.loc[: pd.Timestamp(DEFAULT_END)]
+    cfg = evaluate.WalkForwardConfig()
+    lab = labels.build_labels(cut["SPY"])
+    scores = evaluate.model_scores(cut, cfg, "SPY")
+    preds = {m: evaluate.walk_forward(s, lab["target"], 20, cfg.min_train, cfg.step)[0]
+             for m, s in scores.items()}
+    metrics = {m: evaluate.score_predictions(p, lab["onset"], 20) for m, p in preds.items()}
+    evaluate.add_ranges(preds, metrics)
+    vol = volatility.evaluate_signals(cut, volatility.dmd_signals(scores), volatility.vol_config(cfg), "SPY")
+    return metrics, vol
+
+
+def test_performance_numbers_ignore_holdout_days_but_today_shows_latest(run_app, synthetic_returns,
+                                                                         tmp_path):
+    rets = synthetic_returns(n=1900, crash_at=800)
+    rets.index = pd.bdate_range("2019-01-01", periods=len(rets), name="ts")
+    assert rets.index[-1] > pd.Timestamp(DEFAULT_END)
+    _write_prices(tmp_path / "test.duckdb", rets)
+    at = run_app()
+    assert not at.exception
+
+    con = db.connect(tmp_path / "test.duckdb", read_only=True)
+    rets = db.load_log_returns(con)      # as the app sees them: the first day has no return
+    con.close()
+    metrics, vol = _expected_performance(rets)
+
+    warn = at.tabs[app.TABS.index("Warning models")]
+    assert [m.value for m in warn.metric] == [f"AUC {metrics[n]['auc']:.2f}" for n in app.MODEL_NAMES]
+    def table(m):
+        from regime_net import app
+        app.show_metrics(m)
+
+    shown = AppTest.from_function(table, args=(metrics,)).run().dataframe[0].value
+    pd.testing.assert_frame_equal(warn.dataframe[0].value, shown)
+    vol_tab = at.tabs[app.TABS.index("Volatility")]
+    pd.testing.assert_frame_equal(vol_tab.dataframe[0].value, app.volatility_table(vol))
+    for tab in (warn, vol_tab):
+        assert app.PERF_CAPTION in [c.value for c in tab.caption]
+    assert app.PERF_CAPTION == ("Performance uses data through 2025-12-31; "
+                                "2026 is locked for the planned holdout check.")
+
+    top = at.main.children[1]            # the Today box still shows the latest (2026) date
+    texts = " ".join(m.value for m in top.markdown)
+    assert f"latest data {rets.index[-1]:%d %B %Y}" in texts and rets.index[-1].year == 2026
+    overview = at.tabs[app.TABS.index("Overview")]
+    assert any(f"{rets.index[-1]:%d %B %Y}" in c.value for c in overview.caption)
+
+
+def test_load_analysis_metrics_match_cut_and_status_keeps_latest(synthetic_returns, tmp_path):
+    rets = synthetic_returns(n=1900, crash_at=800)
+    rets.index = pd.bdate_range("2019-01-01", periods=len(rets), name="ts")
+    _write_prices(tmp_path / "test.duckdb", rets)
+    st.cache_data.clear()
+    result = app.load_analysis(str(tmp_path / "test.duckdb"), 0.0, ("SPY", "QQQ", "TLT", "GLD"),
+                               evaluate.WalkForwardConfig())
+    con = db.connect(tmp_path / "test.duckdb", read_only=True)
+    rets = db.load_log_returns(con)
+    con.close()
+    metrics, vol = _expected_performance(rets)
+    assert result["metrics"].keys() == metrics.keys()
+    for name, m in metrics.items():
+        pd.testing.assert_series_equal(pd.Series(result["metrics"][name], dtype=object),
+                                       pd.Series(m, dtype=object))
+    assert result["vol"].keys() == vol.keys() and vol
+    for name, m in vol.items():
+        pd.testing.assert_series_equal(pd.Series(result["vol"][name], dtype=object),
+                                       pd.Series(m, dtype=object))
+    assert result["labels"].index[-1] == rets.index[-1]
+    assert all(p.index[-1] == rets.index[-1] for p in result["preds"].values())
+
+
+def test_performance_cut_reuses_inputs_when_data_stops_by_end(synthetic_returns):
+    rets = synthetic_returns(n=600, crash_at=400)
+    rets.index = pd.bdate_range("2020-01-01", periods=len(rets), name="ts")
+    cfg, spec = evaluate.WalkForwardConfig(), labels.FROZEN_SPEC
+    lab = labels.build_labels(rets["SPY"])
+    scores = evaluate.model_scores(rets, cfg, "SPY")
+    preds = {"x": pd.DataFrame()}
+    out = app.performance_cut(rets, cfg, spec, lab, preds, scores)
+    assert out["labels"] is lab and out["scores"] is scores and out["preds"] is preds
+    early = app.performance_cut(rets, cfg, spec, lab, preds, scores, end=date(2019, 6, 1))
+    assert early["returns"].empty and early["preds"] == {}

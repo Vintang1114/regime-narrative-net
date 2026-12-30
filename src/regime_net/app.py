@@ -98,22 +98,54 @@ def load_analysis(
     if returns.empty or spec.reference_symbol not in returns:
         return None
     lab = labels.build_labels(returns[spec.reference_symbol], spec)
-    preds, metrics = {}, {}
     scores = evaluate.model_scores(returns, cfg, spec.reference_symbol)
-    for name, score in scores.items():
-        preds[name], _ = evaluate.walk_forward(
-            score, lab["target"], spec.horizon, cfg.min_train, cfg.step, cfg.test_start
-        )
-        if len(preds[name]):
-            metrics[name] = evaluate.score_predictions(preds[name], lab["onset"], spec.horizon)
-    if len(metrics) == len(preds):
-        evaluate.add_ranges(preds, metrics)
+    preds = _walk_forward_all(scores, lab, cfg, spec)
     extra = {evaluate.PERSIST_MODEL: persist_preds(returns[spec.reference_symbol], preds, cfg)}
+    # Current status (Today box, alert cards, score charts) uses every day: it needs no labels.
+    # Everything scored against labels uses only days up to DEFAULT_END; 2026 is the locked holdout.
+    perf = performance_cut(returns, cfg, spec, lab, preds, scores)
+    metrics = {}
+    for name, p in perf["preds"].items():
+        if len(p):
+            metrics[name] = evaluate.score_predictions(p, perf["labels"]["onset"], spec.horizon)
+    if metrics and len(metrics) == len(perf["preds"]):
+        evaluate.add_ranges(perf["preds"], metrics)
     vol = volatility.evaluate_signals(
-        returns, volatility.dmd_signals(scores), volatility.vol_config(cfg), spec.reference_symbol
-    )
+        perf["returns"], volatility.dmd_signals(perf["scores"]), volatility.vol_config(cfg),
+        spec.reference_symbol,
+    ) if perf["scores"] else {}
     return {"labels": lab, "preds": preds, "metrics": metrics, "runs": runs, "vol": vol,
-            "fresh": fresh, "extra_preds": extra, **history_tables(returns, cfg, spec, lab, preds)}
+            "fresh": fresh, "extra_preds": extra, "perf_end": DEFAULT_END,
+            **history_tables(perf["returns"], cfg, spec, perf["labels"], perf["preds"])}
+
+
+def _walk_forward_all(scores: dict[str, pd.Series], lab: pd.DataFrame, cfg: evaluate.WalkForwardConfig,
+                      spec: labels.LabelSpec) -> dict[str, pd.DataFrame]:
+    return {name: evaluate.walk_forward(score, lab["target"], spec.horizon, cfg.min_train,
+                                        cfg.step, cfg.test_start)[0]
+            for name, score in scores.items()}
+
+
+def performance_cut(
+    returns: pd.DataFrame, cfg: evaluate.WalkForwardConfig, spec: labels.LabelSpec,
+    lab: pd.DataFrame, preds: dict[str, pd.DataFrame], scores: dict[str, pd.Series] | None = None,
+    end: date = DEFAULT_END,
+) -> dict[str, Any]:
+    """Returns, labels, scores and predictions using only days up to ``end``: the one cut that every
+    performance number goes through.
+
+    Reuses the inputs when the data stops by ``end``. Otherwise scores again on returns cut at ``end``,
+    exactly as ``evaluate.run_evaluation`` does, so later days cannot change any metric.
+    """
+    last = pd.Timestamp(end)
+    cut = returns.loc[returns.index <= last]
+    if cut.empty:
+        return {"returns": cut, "labels": lab.iloc[:0], "scores": {}, "preds": {}}
+    if len(cut) < len(returns) or lab.index[-1] > last:
+        lab = labels.build_labels(cut[spec.reference_symbol], spec)
+        scores = evaluate.model_scores(cut, cfg, spec.reference_symbol)
+        preds = _walk_forward_all(scores, lab, cfg, spec)
+    return {"returns": cut, "labels": lab, "scores": scores, "preds": preds}
 
 
 def persist_preds(ref: pd.Series, preds: dict[str, pd.DataFrame],
@@ -305,17 +337,10 @@ def history_tables(
 ) -> dict[str, pd.DataFrame | None]:
     """evaluate's episode table and exploratory regime breakdown, using only days up to ``end``.
 
-    Reuses the tab's predictions when the data stops by ``end``. Otherwise scores again on returns cut
-    at ``end``, exactly as ``evaluate.run_evaluation`` does, so later days cannot change either table.
+    The cut is :func:`performance_cut`, so later days cannot change either table.
     """
-    last = pd.Timestamp(end)
-    returns = returns.loc[returns.index <= last]
-    if lab.index[-1] > last:
-        lab = labels.build_labels(returns[spec.reference_symbol], spec)
-        scores = evaluate.model_scores(returns, cfg, spec.reference_symbol)
-        preds = {name: evaluate.walk_forward(score, lab["target"], spec.horizon, cfg.min_train,
-                                             cfg.step, cfg.test_start)[0]
-                 for name, score in scores.items()}
+    perf = performance_cut(returns, cfg, spec, lab, preds, end=end)
+    returns, lab, preds = perf["returns"], perf["labels"], perf["preds"]
     if not preds or any(p.empty for p in preds.values()):
         return {"episodes": None, "regimes": None}
     episodes = evaluate.episode_table(preds, lab["onset"])
@@ -347,6 +372,8 @@ def regime_view(table: pd.DataFrame) -> pd.DataFrame:
     return evaluate.format_regimes(table, models).rename(columns=cols).rename_axis("Market condition")
 
 
+PERF_CAPTION = (f"Performance uses data through {DEFAULT_END.isoformat()}; "
+                f"{DEFAULT_END.year + 1} is locked for the planned holdout check.")
 EPISODE_CAPTION = ("Did each model alert in the 20 trading days before each fixed past episode? "
                    f"Out-of-sample only. Uses only days up to {DEFAULT_END.isoformat()}, the same cut as the "
                    "evaluation; later days never change this table.")
@@ -816,6 +843,7 @@ def main() -> None:
         st.subheader("Which model warns best?")
         st.caption("Each model was tested only on days it never saw. AUC measures how well its score "
                    "ranks days before a shift above other days: 0.5 = coin flip, 1.0 = perfect.")
+        st.caption(PERF_CAPTION)
         show_auc_cards(result["metrics"])
         st.subheader("Details")
         show_metrics(result["metrics"])
@@ -841,6 +869,7 @@ def main() -> None:
 
     with vol:
         st.subheader("Predicting SPY volatility over the next 20 days")
+        st.caption(PERF_CAPTION)
         show_volatility(result["vol"])
 
     with news:
