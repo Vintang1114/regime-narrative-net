@@ -1,7 +1,7 @@
 # Test plan: does news add anything to volatility?
 
-**Plan:** `narrative-v1`. **Written:** 29 December 2026, before any headline was scored by a language
-model. It takes effect with the commit that adds this file. The settings are pinned in
+**Plan:** `narrative-v2`. **Written:** 29 December 2026, before any headline was scored by a language
+model. Each version takes effect with the commit that adds it; see [Changes](#changes). The settings are pinned in
 [`test_plan.py`](../src/regime_net/test_plan.py), and a test fails if any of them changes.
 
 ## Question
@@ -24,6 +24,7 @@ volatility model already expected?
 | Test period | Trading days from 1 April 2026. Google's model card gives a March 2026 knowledge cutoff |
 | News | GDELT headlines, four fixed batches a day, filter `gdelt-headlines-v1` |
 | Scoring | `gemini-3.8-flash`, prompt `sentiment-v0.1.0`, one score per headline |
+| Model settings | `low` thinking, replies restricted to the score format, at most 4,096 output tokens |
 | Outcome | Log of SPY's mean squared daily return over the next 20 trading days |
 | Baseline | `vol_har`: walk-forward regression on 5-, 20- and 60-day volatility |
 | Measure | Correlation between the news signal and the baseline's error (actual minus forecast) |
@@ -86,3 +87,11 @@ Any other signal, prompt, model, horizon or time split is exploratory and will b
 - Headlines before 30 December 2026 were downloaded later from GDELT's archive. Its file times show
   each batch existed when claimed, but we did not collect them live.
 - Neighboring days overlap: 500 days hold only about 25 separate 20-day windows.
+
+## Changes
+
+- **`narrative-v2`, 29 December 2026, before any scoring.** Version 1 did not say how much Gemini should
+  think before answering, what reply format to enforce, or how long a reply may be. These can affect the
+  scores, so they are now fixed. `low` was chosen because rating one headline is a short task and
+  thinking is billed. Nothing else changed.
+- **`narrative-v1`, 29 December 2026.** First version, commit `f00334d`.

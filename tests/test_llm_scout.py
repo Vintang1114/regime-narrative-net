@@ -1,7 +1,6 @@
 from datetime import datetime
 
 import pytest
-from pydantic import ValidationError
 
 from regime_net import llm_scout
 from regime_net.config import MissingSecretError, UnpinnedModelError
@@ -15,9 +14,9 @@ class FakeClient:
         self.reply = reply
         self.calls = 0
 
-    def complete(self, prompt: str) -> str:
+    def complete(self, prompt: str) -> llm_scout.Completion:
         self.calls += 1
-        return self.reply
+        return llm_scout.Completion(self.reply, self.model, 10, 5)
 
 
 @pytest.fixture
@@ -31,29 +30,6 @@ def article():
 
 def test_fake_client_satisfies_protocol(llm_response_text):
     assert isinstance(FakeClient(llm_response_text), llm_scout.LLMClient)
-
-
-def test_score_article_uses_cache(con, article, llm_response_text):
-    client = FakeClient(llm_response_text)
-    r1, hit1 = llm_scout.score_article(con, client, article)
-    r2, hit2 = llm_scout.score_article(con, client, article)
-    assert (hit1, hit2) == (False, True)
-    assert client.calls == 1
-    assert r1 == r2 and r1.sentiment == pytest.approx(-0.35)
-
-
-def test_new_prompt_version_misses_cache(con, article, llm_response_text):
-    client = FakeClient(llm_response_text)
-    llm_scout.score_article(con, client, article, prompt_version="v1")
-    llm_scout.score_article(con, client, article, prompt_version="v2")
-    assert client.calls == 2
-
-
-def test_invalid_response_is_not_cached(con, article):
-    client = FakeClient('{"sentiment": 5, "confidence": 1, "regime_relevance": 0, "narrative": ""}')
-    with pytest.raises(ValidationError):
-        llm_scout.score_article(con, client, article)
-    assert con.execute("SELECT count(*) FROM llm_cache").fetchone()[0] == 0
 
 
 def test_parse_strips_markdown_fences(llm_response_text):

@@ -3,9 +3,10 @@ VENV   ?= .venv
 PY     := $(VENV)/bin/python
 START  ?= 2015-01-01
 NEWS_START ?= 2026-04-01
+LIMIT  ?= 20
 WINDOW ?= 60
 
-.PHONY: help install data news baseline evaluate test app lint clean
+.PHONY: help install data news score baseline evaluate test app lint clean
 
 help:  ## Show available commands
 	@grep -E "^[a-z]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -15,7 +16,7 @@ $(PY):
 
 install: $(PY)  ## Create .venv and install package + extras
 	$(PY) -m pip install --upgrade pip
-	$(PY) -m pip install -e ".[market,dev]"
+	$(PY) -m pip install -e ".[market,llm,dev]"
 	@test -f .env || cp .env.example .env
 
 data:  ## Download daily prices for the universe into DuckDB
@@ -23,6 +24,9 @@ data:  ## Download daily prices for the universe into DuckDB
 
 news:  ## Download GDELT headlines since NEWS_START (rerun any time to catch up)
 	$(PY) -m regime_net.gdelt --start $(NEWS_START)
+
+score:  ## Score LIMIT waiting headlines with Gemini (paid; default 20)
+	$(PY) -m regime_net.llm_scout --limit $(LIMIT)
 
 baseline:  ## Run the pure-math rolling DMD baseline and log a run
 	$(PY) -m regime_net.dmd --window $(WINDOW)

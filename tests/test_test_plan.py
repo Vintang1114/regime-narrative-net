@@ -8,7 +8,7 @@ DOC = Path(__file__).resolve().parents[1] / "docs" / "TEST_PLAN.md"
 
 def test_plan_is_frozen():
     # If this fails you changed the test plan. Bump its version and record why in docs/TEST_PLAN.md.
-    assert PLAN.fingerprint() == "0c7c8af251219773"
+    assert PLAN.fingerprint() == "2b06891385dde475"
 
 
 def test_code_matches_plan():

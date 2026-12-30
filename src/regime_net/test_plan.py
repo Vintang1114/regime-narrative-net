@@ -17,8 +17,12 @@ from regime_net import gdelt, llm_scout
 class TestPlan:
     __test__ = False                       # tells pytest this is not a test class
 
-    version: str = "narrative-v1"
+    version: str = "narrative-v2"
     model: str = "gemini-3.8-flash"
+    thinking_level: str = "low"
+    reply_format: str = "json-schema"
+    max_output_tokens: int = llm_scout.MAX_OUTPUT_TOKENS
+    max_retries: int = llm_scout.MAX_RETRIES
     prompt_version: str = llm_scout.PROMPT_VERSION
     prompt_sha256: str = hashlib.sha256(llm_scout.PROMPT_TEMPLATE.encode()).hexdigest()
     news_filter: str = gdelt.FILTER_VERSION

@@ -193,18 +193,6 @@ def fetch_batch(ts: datetime, retries: int = 3) -> Batch | None:
 # --------------------------------------------------------------------------- storage
 
 
-def _open(path: str | Path, attempts: int = 20) -> duckdb.DuckDBPyConnection:
-    """Open the database for writing, waiting briefly if something else is reading it."""
-    for attempt in range(attempts):
-        try:
-            return db.connect(path)
-        except duckdb.IOException:
-            if attempt == attempts - 1:
-                raise
-            time.sleep(0.5)
-    raise AssertionError("unreachable")
-
-
 def pending_batches(con: duckdb.DuckDBPyConnection, times: Iterable[datetime]) -> list[datetime]:
     done = {r[0] for r in con.execute(
         "SELECT batch_ts FROM news_batches WHERE source = ?", [SOURCE]).fetchall()}
@@ -237,7 +225,7 @@ def save_batch(con: duckdb.DuckDBPyConnection, batch: Batch) -> int:
 
 def load(path: str | Path, times: Sequence[datetime], workers: int = 6, group: int = 40) -> dict[str, int]:
     """Fetch every unfinished batch in ``times`` and save the headlines, oldest first."""
-    con = _open(path)
+    con = db.open_for_writing(path)
     try:
         todo = pending_batches(con, times)
     finally:
@@ -247,7 +235,7 @@ def load(path: str | Path, times: Sequence[datetime], workers: int = 6, group: i
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for i in range(0, len(todo), group):
             results = list(pool.map(fetch_batch, todo[i:i + group]))
-            con = _open(path)
+            con = db.open_for_writing(path)
             try:
                 for batch in results:
                     if batch is None:

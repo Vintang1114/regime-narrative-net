@@ -37,7 +37,7 @@
 | `uncertainty.py` | 95% ranges from block resampling | Week 3 ✅ |
 | `test_plan.py` | Frozen settings of the [test plan](docs/TEST_PLAN.md) | Week 3 ✅ |
 | `evaluate.py` | Purged expanding-window walk-forward, metrics, run logging | Week 2 ✅ |
-| `llm_scout.py` | Prompting, cache-first scoring, signal timestamps | Week 3 (provider calls stubbed) |
+| `llm_scout.py` | Prompting, cache-first scoring, signal timestamps | Gemini works; Claude stubbed |
 | `app.py` | Dashboard: today's status, scores vs. alert thresholds, model comparison | Works; narrative overlay in Week 4 |
 
 ## Leak-free methodology
@@ -102,6 +102,7 @@ Then:
 make test         # offline test suite: no keys, no network, in-memory DuckDB
 make data         # download daily prices for the default 16-ETF universe
 make news         # download GDELT market headlines since April 2026 (several GB of traffic)
+make score        # score 20 waiting headlines with Gemini (uses your API key; LIMIT=100 for more)
 make baseline     # Hankel-DMD + correlation-graph features and shift score
 make evaluate     # walk-forward: vol-spike baseline vs. DMD scores, logged to `runs`
 make app          # Streamlit dashboard

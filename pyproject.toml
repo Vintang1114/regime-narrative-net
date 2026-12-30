@@ -23,12 +23,13 @@ dependencies = [
 
 [project.optional-dependencies]
 market = ["yfinance>=0.2.40"]           # `make data` price downloads
-llm = ["google-genai>=1.0", "anthropic>=0.40"]  # Week 3 narrative layer
+llm = ["google-genai>=3.12", "anthropic>=0.40"]  # Week 3 narrative layer
 dev = ["ruff>=0.6"]
 
 [project.scripts]
 regime-ingest = "regime_net.ingest:main"
 regime-news = "regime_net.gdelt:main"
+regime-score = "regime_net.llm_scout:main"
 regime-baseline = "regime_net.dmd:main"
 regime-evaluate = "regime_net.evaluate:main"
 

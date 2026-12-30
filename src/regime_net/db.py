@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import time
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
@@ -29,7 +30,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 DDL: tuple[str, ...] = (
     """
@@ -93,7 +94,24 @@ DDL: tuple[str, ...] = (
         input_tokens   INTEGER,
         output_tokens  INTEGER,
         created_at     TIMESTAMP NOT NULL,
+        model_version  VARCHAR,                  -- the version the provider says answered
         UNIQUE (model, prompt_version, article_id)
+    )
+    """,
+    # Databases made before schema version 2 lack this column.
+    "ALTER TABLE llm_cache ADD COLUMN IF NOT EXISTS model_version VARCHAR",
+    """
+    CREATE TABLE IF NOT EXISTS llm_failures (
+        cache_key      VARCHAR   PRIMARY KEY,    -- same key as llm_cache
+        model          VARCHAR   NOT NULL,
+        prompt_version VARCHAR   NOT NULL,
+        article_id     VARCHAR   NOT NULL,
+        attempts       INTEGER   NOT NULL,
+        error          VARCHAR   NOT NULL,
+        model_version  VARCHAR,
+        input_tokens   INTEGER,
+        output_tokens  INTEGER,
+        created_at     TIMESTAMP NOT NULL
     )
     """,
     """
@@ -127,7 +145,9 @@ DDL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_signals_available ON sentiment_signals (available_at)",
 )
 
-TABLES: tuple[str, ...] = ("prices", "news_events", "sentiment_signals", "llm_cache", "runs", "news_batches")
+TABLES: tuple[str, ...] = (
+    "prices", "news_events", "sentiment_signals", "llm_cache", "llm_failures", "runs", "news_batches",
+)
 
 
 def utcnow() -> datetime:
@@ -161,6 +181,18 @@ def connect(path: str | Path = ":memory:", *, read_only: bool = False) -> duckdb
     if not read_only:
         init_schema(con)
     return con
+
+
+def open_for_writing(path: str | Path, attempts: int = 20) -> duckdb.DuckDBPyConnection:
+    """Open the database for writing, waiting briefly if something else is reading it."""
+    for attempt in range(attempts):
+        try:
+            return connect(path)
+        except duckdb.IOException:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.5)
+    raise AssertionError("unreachable")
 
 
 def init_schema(con: duckdb.DuckDBPyConnection) -> None:
@@ -320,16 +352,19 @@ def put_cached_response(
     response_json: str,
     input_tokens: int | None = None,
     output_tokens: int | None = None,
+    model_version: str | None = None,
 ) -> str:
     """Store a validated LLM response. An existing entry is never overwritten."""
     key = make_cache_key(model, prompt_version, article_id)
     con.execute(
         """
-        INSERT INTO llm_cache VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO llm_cache (cache_key, model, prompt_version, article_id, response_json,
+                               input_tokens, output_tokens, created_at, model_version)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT DO NOTHING
         """,
         [key, model, prompt_version, article_id, response_json,
-         input_tokens, output_tokens, utcnow()],
+         input_tokens, output_tokens, utcnow(), model_version],
     )
     return key
 
