@@ -26,6 +26,7 @@ market = ["yfinance>=1.9"]           # `make data` price downloads
 llm = ["google-genai>=3.12", "anthropic>=0.40"]  # Week 3 narrative layer
 dev = ["ruff>=0.17"]
 mac = ["pywebview>=5"]                # `make mac-app` native window (macOS only)
+ml = ["scikit-learn>=1.5"]            # gradient boosting warning model (regime_net.boosting)
 
 [project.scripts]
 regime-ingest = "regime_net.ingest:main"
@@ -35,6 +36,7 @@ regime-news-test = "regime_net.narrative:main"
 regime-baseline = "regime_net.dmd:main"
 regime-evaluate = "regime_net.evaluate:main"
 regime-notify = "regime_net.notify:main"
+regime-boosting = "regime_net.boosting:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/regime_net"]
