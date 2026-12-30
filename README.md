@@ -96,9 +96,11 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 ### Backups
 
 Each price refresh copies the database to `backups/` next to it and keeps the newest 7. If a new copy has
-fewer price or forward-journal rows than the one before, nothing is deleted and `backups/SHRINK_WARNING`
+fewer rows in any table than the one before, nothing is deleted and `backups/SHRINK_WARNING`
 says why; it clears once a copy is as large as the largest kept one (delete the file to accept the smaller
-database). Check the warning before `make restore-latest`, which restores the newest copy, even a smaller one.
+database). `make restore-latest` restores the newest copy with no table smaller than in any kept copy and
+says which newer copies it skipped and why; if every copy is smaller in some table it refuses.
+`make restore-latest FORCE=1` (`--restore-latest --force`) restores the newest copy even if it is smaller.
 
 Set `REGIME_BACKUP_DIR` to also copy each backup to a second folder, such as another disk. If that folder is
 cloud-synced, your database is uploaded to that service, so set it only if you want that.
@@ -158,7 +160,9 @@ scores and clustered 20-day onset targets where the true AUC difference is 0 (sy
 and reports how often the 95% range, and the corrected range at K=6, lies wholly above or below 0 at
 n=250 and n=2137. At n=250 the plain range missed 24.7% (95%) and 13.7% (K=6). `--candidates` compares
 replacements; holdout looks now use the studentized 60-day block range (`uncertainty.holdout_interval`,
-10.0% and 1.9%), still too narrow, so a 2026-only look is weak evidence. See the
+10.0% and 1.9%), still too narrow. So the action declared in advance applies: a holdout range claim is
+inconclusive under 500 holdout days, whatever the range shows; the studentized range is reported for
+information only. See the
 [holdout log](docs/HOLDOUT_LOG.md).
 
 **Test plan.** How the news signal will be judged was written down before any headline was scored:

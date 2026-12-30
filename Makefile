@@ -43,8 +43,8 @@ check-data:  ## Check the prices for duplicates, bad values, gaps and stale symb
 backup:  ## Back up the database now (also runs after every price refresh)
 	$(PY) -m regime_net.backup
 
-restore-latest:  ## Put the newest backup back (current database is kept as *.before-restore)
-	$(PY) -m regime_net.backup --restore-latest
+restore-latest:  ## Put the newest full-size backup back (FORCE=1: newest, even smaller; current kept as *.before-restore)
+	$(PY) -m regime_net.backup --restore-latest $(if $(FORCE),--force)
 
 news:  ## Download GDELT headlines since NEWS_START (rerun any time to catch up)
 	$(PY) -m regime_net.gdelt --start $(NEWS_START)

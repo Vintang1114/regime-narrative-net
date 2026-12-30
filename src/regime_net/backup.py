@@ -9,10 +9,15 @@ If any table in a new copy has fewer rows than in the previous one, nothing is d
 ``SHRINK_WARNING`` is written beside the copies, until a copy is again no smaller than the largest kept one.
 Deleting that file by hand accepts the smaller database.
 
+Restoring skips such smaller copies: :func:`restore_latest` puts back the newest copy that has no table
+smaller than the largest kept copy of it (and can be read), and logs why each newer copy was passed over.
+If no copy qualifies it refuses; ``force=True`` (``--force``) restores the newest copy whatever its size.
+
 CLI::
 
-    python -m regime_net.backup                    # back up now
-    python -m regime_net.backup --restore-latest   # put the newest backup back
+    python -m regime_net.backup                              # back up now
+    python -m regime_net.backup --restore-latest             # put the newest full-size backup back
+    python -m regime_net.backup --restore-latest --force     # put the newest backup back, even a smaller one
 """
 
 from __future__ import annotations
@@ -243,16 +248,45 @@ def _save_current(db_path: Path) -> Path:
     return saved
 
 
-def restore_latest(db_path: str | Path, dest_dir: str | Path | None = None) -> Path:
-    """Put the newest backup back at ``db_path``; returns the backup used.
+def _shrink_reason(counts: dict[str, int] | None, largest: dict[str, int]) -> str | None:
+    """Why a copy with these row counts is not a full-size copy, or None if it is."""
+    if counts is None:
+        return "cannot be read"
+    lost = [f"{t} {counts.get(t, 0)} (largest kept {m})" for t, m in largest.items() if counts.get(t, 0) < m]
+    return "fewer rows: " + ", ".join(lost) if lost else None
 
-    The current database is kept as ``<name>.before-restore``. Refuses if it is open or locked.
+
+def _choose_backup(backups: list[Path], force: bool) -> Path:
+    """The newest copy with no table smaller than the largest kept one; the newest of all with ``force``."""
+    newest = backups[-1]
+    if force:
+        log.info("--force: restoring the newest copy %s without checking its size", newest.name)
+        return newest
+    counts = {p: _row_counts(p) for p in backups}
+    largest = _largest([c for c in counts.values() if c is not None])
+    for p in reversed(backups):
+        reason = _shrink_reason(counts[p], largest)
+        if reason is None:
+            log.info("restoring %s, the newest copy with no table smaller than in any kept copy", p.name)
+            return p
+        log.warning("skipping %s: %s", p.name, reason)
+    raise RuntimeError(f"every backup in {newest.parent} is smaller than the largest kept copy or cannot be "
+                       "read; nothing restored. Use --force (force=True) to restore the newest anyway")
+
+
+def restore_latest(db_path: str | Path, dest_dir: str | Path | None = None, force: bool = False) -> Path:
+    """Put the newest full-size backup back at ``db_path``; returns the backup used.
+
+    A copy is skipped (and the reason logged) if it cannot be read or any table has fewer rows than in
+    the largest kept copy; if every copy is skipped this raises ``RuntimeError``. ``force`` restores the
+    newest copy regardless. The current database is kept as ``<name>.before-restore``. Refuses if it is
+    open or locked.
     """
     db_path = Path(db_path)
     backups = list_backups(db_path, dest_dir)
     if not backups:
         raise FileNotFoundError(f"no backups in {_backup_dir(db_path, dest_dir)}")
-    newest = backups[-1]
+    newest = _choose_backup(backups, force)
     partial = db_path.with_name(f".{db_path.name}.restoring")
     try:
         shutil.copyfile(newest, partial)  # a closed file that nothing writes to
@@ -272,11 +306,16 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Back up or restore the DuckDB database.")
     settings = Settings.from_env()
     parser.add_argument("--db", type=Path, default=settings.db_path)
-    parser.add_argument("--restore-latest", action="store_true")
+    parser.add_argument("--restore-latest", action="store_true",
+                        help="restore the newest backup with no table smaller than in any kept copy")
+    parser.add_argument("--force", action="store_true",
+                        help="with --restore-latest: restore the newest backup even if it is smaller")
     args = parser.parse_args(argv)
+    if args.force and not args.restore_latest:
+        parser.error("--force only applies to --restore-latest")
     try:
         if args.restore_latest:
-            log.info("restored %s from %s", args.db, restore_latest(args.db))
+            log.info("restored %s from %s", args.db, restore_latest(args.db, force=args.force))
         else:
             log.info("backed up %s to %s", args.db, backup(args.db, second_dir=settings.backup_dir))
     except (OSError, RuntimeError, duckdb.Error) as e:

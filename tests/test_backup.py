@@ -252,3 +252,83 @@ def test_second_location_from_env_and_never_fatal(tmp_path, fixtures_dir, monkey
     blocked = tmp_path / "a file"
     blocked.touch()
     assert backup.backup(target, second_dir=blocked).is_file()
+
+
+def _dated(path, folder, day: int):
+    """Copy ``path`` as the backup dated 2020-01-0``day``."""
+    folder.mkdir(exist_ok=True)
+    copy = folder / f"regime-2020-01-0{day}.duckdb"
+    copy.write_bytes(path.read_bytes())
+    return copy
+
+
+def _prices(path) -> int:
+    return backup._row_counts(path)["prices"]
+
+
+def test_restore_latest_skips_a_shrunk_copy(path, caplog):
+    folder = path.parent / "backups"
+    _rows(path, 5)
+    good = _dated(path, folder, 1)
+    _rows(path, 2)
+    shrunk = _dated(path, folder, 2)
+    _rows(path, 9)
+    with caplog.at_level("INFO", logger="regime_net.backup"):
+        assert backup.restore_latest(path) == good
+    assert _prices(path) == 5
+    assert f"skipping {shrunk.name}: fewer rows: prices 2 (largest kept 5)" in caplog.text
+    assert f"restoring {good.name}" in caplog.text
+
+
+def test_restore_latest_force_takes_the_newest(path, caplog):
+    folder = path.parent / "backups"
+    _rows(path, 5)
+    _dated(path, folder, 1)
+    _rows(path, 2)
+    shrunk = _dated(path, folder, 2)
+    with caplog.at_level("INFO", logger="regime_net.backup"):
+        assert backup.restore_latest(path, force=True) == shrunk
+    assert _prices(path) == 2 and "--force" in caplog.text and "skipping" not in caplog.text
+
+
+def test_restore_latest_without_shrink_takes_the_newest(path, caplog):
+    folder = path.parent / "backups"
+    _rows(path, 2)
+    _dated(path, folder, 1)
+    _rows(path, 5, 1)
+    newest = _dated(path, folder, 2)
+    _rows(path, 0)
+    with caplog.at_level("INFO", logger="regime_net.backup"):
+        assert backup.restore_latest(path) == newest
+    assert _prices(path) == 5 and "skipping" not in caplog.text
+
+
+def test_restore_latest_refuses_when_every_copy_is_shrunk(path):
+    folder = path.parent / "backups"
+    _rows(path, 5, 1)
+    _dated(path, folder, 1)
+    _rows(path, 1, 5)
+    _dated(path, folder, 2)
+    _rows(path, 7)
+    with pytest.raises(RuntimeError, match="every backup .* smaller .*--force"):
+        backup.restore_latest(path)
+    assert _prices(path) == 7
+    assert not path.with_name("regime.duckdb.before-restore").exists()
+    with pytest.raises(SystemExit, match="every backup"):
+        backup.main(["--db", str(path), "--restore-latest"])
+    backup.main(["--db", str(path), "--restore-latest", "--force"])
+    assert _prices(path) == 1
+
+
+def test_restore_latest_skips_an_unreadable_copy(path, caplog):
+    folder = path.parent / "backups"
+    good = _dated(path, folder, 1)
+    (folder / "regime-2020-01-02.duckdb").write_bytes(b"garbage" * 100)
+    with caplog.at_level("INFO", logger="regime_net.backup"):
+        assert backup.restore_latest(path) == good
+    assert "regime-2020-01-02.duckdb: cannot be read" in caplog.text
+
+
+def test_force_needs_restore_latest(path):
+    with pytest.raises(SystemExit):
+        backup.main(["--db", str(path), "--force"])
