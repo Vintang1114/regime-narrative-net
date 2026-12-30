@@ -35,7 +35,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from regime_net import db, labels
+from regime_net import db, foldauc, labels
 from regime_net.config import Settings
 from regime_net.evaluate import WalkForwardConfig, model_scores
 from regime_net.holdout import DEFAULT_END, data_start_for
@@ -99,7 +99,8 @@ def run_crossasset(
         features, lab["target"], spec.horizon, cfg.min_train, cfg.step, cfg.test_start,
         feature_sets=FEATURE_SETS)
     return {"idea": IDEA_ID, "end": end.isoformat(), "n_folds": len(folds),
-            **compare(preds), "chance_check": "skipped: no alert threshold in the incremental logistic",
+            **compare(preds), "within_fold": foldauc.within_fold_compare(preds),
+            "chance_check": "skipped: no alert threshold in the incremental logistic",
             "folds": folds, "preds": preds}
 
 
@@ -156,6 +157,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     lo = res["auc_diff_lo"]
     print("Verdict:", "cross-asset features add AUC (range above 0)" if np.isfinite(lo) and lo > 0
           else "no evidence cross-asset features add AUC (range not above 0)")
+    print("\n".join(foldauc.describe(res["within_fold"])))
 
 
 if __name__ == "__main__":

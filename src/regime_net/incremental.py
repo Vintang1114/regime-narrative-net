@@ -32,7 +32,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from regime_net import db, labels, uncertainty
+from regime_net import db, foldauc, labels, uncertainty
 from regime_net.config import Settings
 from regime_net.evaluate import WalkForwardConfig, _auc, model_scores
 from regime_net.holdout import DEFAULT_END, data_start_for
@@ -207,7 +207,8 @@ def run_incremental(
     preds, folds = incremental_walk_forward(
         features, lab["target"], spec.horizon, cfg.min_train, cfg.step, cfg.test_start)
     return {"idea": IDEA_ID, "end": end.isoformat(), "n_folds": len(folds),
-            **compare(preds), "folds": folds, "preds": preds}
+            **compare(preds), "within_fold": foldauc.within_fold_compare(preds),
+            "folds": folds, "preds": preds}
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -261,6 +262,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     lo = res["auc_diff_lo"]
     print("Verdict:", "DMD adds AUC (range above 0)" if np.isfinite(lo) and lo > 0
           else "no evidence DMD adds AUC (range not above 0)")
+    print("\n".join(foldauc.describe(res["within_fold"])))
 
 
 if __name__ == "__main__":

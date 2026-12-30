@@ -39,6 +39,16 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 **News and narrative: no results yet.** They stay locked until the planned look in the [test plan](docs/TEST_PLAN.md).
 <!-- results:end -->
 
+**Why volatility alone scores 0.791 in the table but 0.698 in the DMD and cross-asset comparisons.**
+The table scores the raw `vol_spike_20d` value. `incremental.py` and `crossasset.py` instead fit a
+fresh logistic regression in each walk-forward fold and pool all the out-of-fold probabilities into
+one AUC. Each fold's model has its own intercept and scale, so pooling ranks days from different folds
+against each other on mismatched scales, which lowers the pooled AUC even where each fold ranks its own
+days well. Both runs therefore also print a **within-fold AUC** (`foldauc.py`): the AUC inside each
+fold, averaged with weights equal to the fold's number of positive-negative pairs; folds with only one
+class are skipped and counted. It is a post-hoc diagnostic with no range and no verdict. The
+pre-declared verdict stays on the pooled B − A difference and its 95% range.
+
 ## Research question
 
 > Does adding LLM narrative sentiment (Phi-4 run locally, with an optional devil's advocate)
@@ -81,6 +91,7 @@ A difference whose range includes 0 is not a clear gap. Range wholly below 0: `h
 | `markets.py` | The same warning models with QQQ, IWM, EEM, TLT, HYG and GLD as the target | ✅ |
 | `volatility.py` | Second target: SPY volatility over the next 20 days, with a HAR baseline | ✅ |
 | `uncertainty.py` | 95% ranges from block resampling; `holdout_interval` (studentized) for holdout looks | ✅ |
+| `foldauc.py` | Within-fold AUC beside the pooled AUC in the incremental and cross-asset runs (post-hoc diagnostic) | ✅ diagnostic |
 | `coverage.py` | Synthetic check: how often the paired block range of an AUC difference misses a true 0 | ✅ synthetic |
 | `llm_scout.py` | Prompting, cache-first scoring, signal timestamps | Phi-4 and Gemini work; Claude stubbed |
 | `narrative.py` | Daily news signal and the planned test | Built; result locked until the planned look |

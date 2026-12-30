@@ -93,6 +93,7 @@ def test_cli_logs_one_run(synthetic_returns, tmp_path, monkeypatch, capsys):
                      "--window", "40", "--delays", "3", "--test-start", "2020-06-01"])
     out = capsys.readouterr().out
     assert "B - A" in out and "Verdict" in out and "Chance check of alerts: skipped" in out
+    assert "Within-fold AUC (post-hoc diagnostic" in out
     con = db.connect(path)
     try:
         row = db.fetch_one(con, "SELECT kind, status FROM runs")
