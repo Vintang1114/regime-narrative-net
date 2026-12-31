@@ -71,20 +71,33 @@ def simulate(n: int, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray, 
             continue
         calm_run += 1
         t += 1
+    y = onset_target(onset, stress)
+    noise = ar_noise(n, rng)
+    signal = SIGNAL * np.nan_to_num(y)
+    return y, signal + noise[:, 0], signal + noise[:, 1]
+
+
+def onset_target(onset: np.ndarray, stress: np.ndarray) -> np.ndarray:
+    """The 20-day forward onset target: 1 if an onset falls in the next ``HORIZON`` days, NaN on stress
+    days and in the last ``HORIZON`` rows."""
+    n = len(onset)
     y = np.full(n, np.nan)
     for i in range(n - HORIZON):
         y[i] = float(onset[i + 1: i + 1 + HORIZON].any())
     y[stress] = np.nan
+    return y
 
+
+def ar_noise(n: int, rng: np.random.Generator, phi: float = PHI, rho: float = RHO) -> np.ndarray:
+    """Two AR(1) noise series, shape ``(n, 2)``, unit stationary variance, shocks correlated ``rho``."""
     shocks = rng.standard_normal((n, 2))
-    shocks[:, 1] = RHO * shocks[:, 0] + np.sqrt(1 - RHO * RHO) * shocks[:, 1]
+    shocks[:, 1] = rho * shocks[:, 0] + np.sqrt(1 - rho * rho) * shocks[:, 1]
     noise = np.empty_like(shocks)
     noise[0] = shocks[0]
-    scale = np.sqrt(1 - PHI * PHI)
+    scale = np.sqrt(1 - phi * phi)
     for i in range(1, n):
-        noise[i] = PHI * noise[i - 1] + scale * shocks[i]
-    signal = SIGNAL * np.nan_to_num(y)
-    return y, signal + noise[:, 0], signal + noise[:, 1]
+        noise[i] = phi * noise[i - 1] + scale * shocks[i]
+    return noise
 
 
 def resample_counts(n: int) -> np.ndarray:

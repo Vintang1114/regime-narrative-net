@@ -105,6 +105,18 @@ declared, there is no verdict on either add-on. The method will not be retuned (
 different window), because that would choose the method after seeing the result. Whether DMD or
 cross-asset features add to raw volatility remains open.
 
+How large a gain could these add-on tests have detected at all? `power.py` (`make power`, synthetic only,
+seeded, idea 82) simulates 6 onsets in about 1,772 days (and 11 in about 4,000, as from 2005) with true
+AUC gains of 0 to 0.15 over a baseline near 0.79, and reports how often the same paired 60-day block
+95% range lies wholly above 0. The gain-0 row is the false-positive rate.
+
+Result (300 trials per row, seed 82, synthetic): with 6 onsets a true gain of 0.02 is detected 9% of
+the time, 0.05 17%, 0.10 40% and 0.15 73%. With 11 onsets the figures are 8%, 20%, 52% and 89%. False
+positives at gain 0 are 4.3% and 5.0%, against a nominal 2.5%. So with this history only a large gain,
+about 0.10 to 0.15 of AUC, has a fair chance of being seen. A "no evidence" verdict on an add-on rules
+out a large gain but not a modest one of 0.02 to 0.05, and more add-on tests on the same few onsets are
+unlikely to settle anything smaller.
+
 ## Research question
 
 > Does adding LLM narrative sentiment (Phi-4 run locally, with an optional devil's advocate)
@@ -150,6 +162,7 @@ cross-asset features add to raw volatility remains open.
 | `rankaddon.py` | Fit-free rank average: do DMD or cross-asset percentiles add to the raw volatility percentile? (post-hoc, idea `rank-addon`) | ✅ post-hoc |
 | `foldauc.py` | Within-fold AUC beside the pooled AUC in the incremental and cross-asset runs (post-hoc diagnostic) | ✅ diagnostic |
 | `coverage.py` | Synthetic check: how often the paired block range of an AUC difference misses a true 0 | ✅ synthetic |
+| `power.py` | Synthetic check: how often the paired block range detects a true AUC gain of an add-on over volatility, with 6 or 11 onsets | ✅ synthetic |
 | `llm_scout.py` | Prompting, cache-first scoring, signal timestamps | Phi-4 and Gemini work; Claude stubbed |
 | `narrative.py` | Daily news signal and the planned test | Built; result locked until the planned look |
 | `test_plan.py` | Frozen settings of the [test plan](docs/TEST_PLAN.md) | ✅ |
