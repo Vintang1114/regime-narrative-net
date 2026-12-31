@@ -212,6 +212,8 @@ cloud-synced, your database is uploaded to that service, so set it only if you w
 7. **Dependency audit.** CI runs `pip-audit` on the versions pinned in `requirements.txt` and fails on
    a known vulnerability. `make audit` runs the same check locally (needs network access; `pip-audit`
    comes with the `dev` extra).
+8. **CI status.** `make ci-status` (add `WAIT=1` to poll while a run is going) fails unless the latest
+   `tests.yml` run on main is green and is for your current commit. It needs a logged-in `gh`.
 
 ## Ground truth and evaluation
 
