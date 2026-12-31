@@ -254,6 +254,13 @@ inconclusive under 500 holdout days, whatever the range shows; the studentized r
 information only. See the
 [holdout log](docs/HOLDOUT_LOG.md).
 
+Development-period ranges are not exact either. In the power check (`power.py`, synthetic, 300 trials)
+a true gain of 0 still gave a 95% range wholly above 0 in 4.3% of trials with 6 onsets and 5.0% with 11
+onsets, about twice the nominal 2.5% per side. So "the range excludes 0" there means somewhat less than
+it says, most of all when the nearer end is close to 0. The nearer ends of the claims made so far, with
+no new threshold: cross-asset B − A −0.065; DMD fit error on the longer history −0.130; volatility 3
+days in a row vs. volatility on the longer history −0.003, which is the closest to 0.
+
 **Test plan.** How the news signal will be judged was written down before any headline was scored:
 [docs/TEST_PLAN.md](docs/TEST_PLAN.md).
 
