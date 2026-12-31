@@ -24,7 +24,7 @@ dependencies = [
 [project.optional-dependencies]
 market = ["yfinance>=1.9"]           # `make data` price downloads
 llm = ["google-genai>=3.12", "anthropic>=0.40"]  # Week 3 narrative layer
-dev = ["ruff>=0.17"]
+dev = ["ruff>=0.17", "pip-audit==2.10.1"]  # pip-audit: `make audit`
 mac = ["pywebview>=5"]                # `make mac-app` native window (macOS only)
 ml = ["scikit-learn>=1.5"]            # gradient boosting warning model (regime_net.boosting)
 

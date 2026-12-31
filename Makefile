@@ -10,7 +10,7 @@ WINDOW ?= 60
 PYTHON ?= python3.14
 DEST   ?= $(HOME)/Desktop/Regime Dashboard.command
 
-.PHONY: help install lock key data check-data news score score-gemini news-test backup restore-latest baseline evaluate incremental crossasset rankaddon markets extended boosting spells notify test app launcher mac-app daily-refresh-install daily-refresh-uninstall lint leak-scan hooks clean
+.PHONY: help install lock key data check-data news score score-gemini news-test backup restore-latest baseline evaluate incremental crossasset rankaddon markets extended boosting spells notify test app launcher mac-app daily-refresh-install daily-refresh-uninstall lint leak-scan audit hooks clean
 
 help:  ## Show available commands
 	@grep -E "^[a-z-]+:.*##" $(MAKEFILE_LIST) | awk -F ":.*## " '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -115,6 +115,10 @@ lint:  ## Lint with ruff
 
 leak-scan:  ## Fail if a tracked file matches scripts/secret_patterns.txt (same check as CI)
 	@sh scripts/leak_scan.sh
+
+audit:  ## Check requirements.txt for known vulnerabilities (needs network access)
+	@# CVE-2026-137940 ignored: no pillow fix yet and ImageMath is unused here (see tests.yml)
+	$(PY) -m pip_audit -r requirements.txt --no-deps --disable-pip --ignore-vuln CVE-2026-137940
 
 hooks:  ## Install scripts/pre-push as this clone's git pre-push hook (blocks secrets, .env, DuckDB)
 	@hooks_dir=$$(git rev-parse --git-path hooks) || exit 1; \

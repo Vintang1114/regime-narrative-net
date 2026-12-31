@@ -7,6 +7,7 @@ All git repos live in tmp_path; the "remote" is a local bare repo, so nothing to
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -149,6 +150,15 @@ def test_ci_and_make_use_the_shared_scan():
     assert "sh scripts/leak_scan.sh" in MAKEFILE.read_text()
     assert "secret_patterns.txt" in LEAK_SCAN.read_text()
     assert "secret_patterns.txt" in HOOK.read_text()
+
+
+def test_ci_and_make_audit_the_locked_dependencies():
+    workflow = (ROOT / ".github" / "workflows" / "tests.yml").read_text()
+    command = "-m pip_audit -r requirements.txt --no-deps --disable-pip --ignore-vuln CVE-2026-137940"
+    assert f"run: python {command}\n" in workflow
+    assert f"\n\t$(PY) {command}\n" in MAKEFILE.read_text()
+    pin = re.search(r'"pip-audit==[0-9.]+"', (ROOT / "pyproject.toml").read_text()).group(0)
+    assert f"python -m pip install {pin}" in workflow
 
 
 # --- The pre-push hook ----------------------------------------------------------------------------

@@ -196,6 +196,9 @@ cloud-synced, your database is uploaded to that service, so set it only if you w
    matching line, a `.env` file or a DuckDB file. For private words that must stay out of a public
    repo, list one regex per line in the untracked file `.git/info/blocked-terms` (case-insensitive).
    The hook reads it if it is there.
+7. **Dependency audit.** CI runs `pip-audit` on the versions pinned in `requirements.txt` and fails on
+   a known vulnerability. `make audit` runs the same check locally (needs network access; `pip-audit`
+   comes with the `dev` extra).
 
 ## Ground truth and evaluation
 
