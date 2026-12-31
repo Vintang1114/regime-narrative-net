@@ -313,7 +313,9 @@ no Terminal. Closing the window or pressing ⌘Q stops the dashboard. Logs go to
 
 **Daily refresh (Mac, opt-in):** `make daily-refresh-install` adds a LaunchAgent
 (`~/Library/LaunchAgents/com.regime-narrative-net.daily-refresh.plist`) that runs
-`regime-ingest prices --yfinance` from `.venv` at 18:30 local time, Monday to Friday, in the repo folder.
+`regime-ingest prices --yfinance` from `.venv` at 18:30 local time, Monday to Friday, in the repo folder,
+again at 22:30, and at 07:00 Tuesday to Saturday, in case the data source publishes a day's bar late.
+Each run is safe to repeat: prices are upserted and the post-ingest hooks skip a day already written.
 The ingest reads `.env` itself, so `REGIME_NOTIFY` and `REGIME_POST_INGEST` work as usual; the plist holds
 paths only, no keys. Output goes to `~/Library/Logs/regime-narrative-net/daily-refresh.log`.
 `make mac-app` never installs it; `make daily-refresh-uninstall` removes it. A Mac that is asleep at

@@ -22,6 +22,15 @@ from typing import Any
 LABEL = "com.regime-narrative-net.daily-refresh"
 HOUR, MINUTE = 18, 30
 WEEKDAYS = (1, 2, 3, 4, 5)   # launchd: 0 and 7 are Sunday
+# Retries: the data source can publish a day's bar late (2026-12-30's bar was missing at 18:30 local).
+# Each run is idempotent (prices are upserted, the post-ingest hooks skip a day already written), so a
+# later run only fills what an earlier one missed. The 07:00 run, Tuesday to Saturday, catches the
+# previous weekday's bar before the next session opens.
+RUNS: tuple[tuple[int, int, tuple[int, ...]], ...] = (
+    (HOUR, MINUTE, WEEKDAYS),
+    (22, 30, WEEKDAYS),
+    (7, 0, (2, 3, 4, 5, 6)),
+)
 LOG_NAME = "daily-refresh.log"
 EXIT_NAME = "last-refresh-exit"   # the ingest's exit code from the last scheduled run
 
@@ -37,7 +46,8 @@ def log_dir(home: Path) -> Path:
 
 
 def schedule_words() -> str:
-    return f"weekdays at {HOUR}:{MINUTE:02d}"
+    return (f"weekdays at {HOUR}:{MINUTE:02d}, again at 22:30 and the next morning at 07:00 "
+            "if a bar came late")
 
 
 def refresh_command(venv: Path, home: Path) -> str:
@@ -56,7 +66,9 @@ def build_plist(repo: Path, venv: Path, home: Path) -> dict[str, Any]:
         "Label": LABEL,
         "ProgramArguments": ["/bin/sh", "-c", refresh_command(venv, home)],
         "WorkingDirectory": str(repo),
-        "StartCalendarInterval": [{"Weekday": d, "Hour": HOUR, "Minute": MINUTE} for d in WEEKDAYS],
+        "StartCalendarInterval": [
+            {"Weekday": d, "Hour": h, "Minute": m} for h, m, days in RUNS for d in days
+        ],
         "StandardOutPath": log,
         "StandardErrorPath": log,
         "RunAtLoad": False,

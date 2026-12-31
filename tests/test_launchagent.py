@@ -40,7 +40,12 @@ def test_plist_runs_ingest_weekdays_at_1830(setup):
                       f"echo $? > {home}/Library/Logs/regime-narrative-net/last-refresh-exit; "
                       f"{venv}/bin/python -m regime_net.freshness --alert")
     assert p["WorkingDirectory"] == str(repo)
-    assert p["StartCalendarInterval"] == [{"Weekday": d, "Hour": 18, "Minute": 30} for d in range(1, 6)]
+    times = p["StartCalendarInterval"]
+    assert times[:5] == [{"Weekday": d, "Hour": 18, "Minute": 30} for d in range(1, 6)]
+    late = [{"Weekday": d, "Hour": 22, "Minute": 30} for d in range(1, 6)]
+    morning = [{"Weekday": d, "Hour": 7, "Minute": 0} for d in range(2, 7)]
+    assert [t for t in times if t["Hour"] == 22] == late
+    assert [t for t in times if t["Hour"] == 7] == morning
     log = home / "Library" / "Logs" / "regime-narrative-net" / "daily-refresh.log"
     assert p["StandardOutPath"] == p["StandardErrorPath"] == str(log)
     assert p["RunAtLoad"] is False
