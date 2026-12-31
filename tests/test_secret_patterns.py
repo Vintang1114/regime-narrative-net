@@ -45,7 +45,8 @@ def _patterns() -> list[str]:
 
 def _git_env(home: Path) -> dict[str, str]:
     """A git environment that ignores the owner's config and any repo the tests run inside."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    # GITHUB_ACTIONS is dropped too: the scan adds a ::error:: line under Actions, tested separately.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "GITHUB_ACTIONS"}
     env.update(
         HOME=str(home),
         GIT_CONFIG_GLOBAL=os.devnull,
@@ -123,6 +124,20 @@ def test_leak_scan_catches_each_fake_key(kind, tmp_path):
     assert proc.returncode == 1, (kind, proc.stdout, proc.stderr)
     assert proc.stdout.strip() == "config.py:1"  # file:line only, never the key
     assert _fake_keys()[kind] not in proc.stdout + proc.stderr
+
+
+@needs_git
+def test_leak_scan_adds_an_actions_error_line_under_ci(tmp_path):
+    env = {**_git_env(tmp_path), "GITHUB_ACTIONS": "true"}
+    repo = _new_repo(tmp_path / "repo", env)
+    _copy_tooling(repo)
+    key = _fake_keys()["aws"] if "aws" in _fake_keys() else next(iter(_fake_keys().values()))
+    (repo / "config.py").write_text(f'TOKEN = "{key}"\n')
+    _git(repo, env, "add", ".")
+    proc = _run(["sh", "scripts/leak_scan.sh"], repo, env, check=False)
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 1 and "config.py:1" in out and "::error::" in out
+    assert key not in out
 
 
 @needs_git
